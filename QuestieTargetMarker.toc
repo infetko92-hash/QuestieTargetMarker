@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Questie Target Marker
+## Notes: Target and mark Questie monster objectives (macrotext-only: LMB next, RMB prev)
+## Author: Local
+## Version: 1.0 beta
+## Dependencies: Questie
+## SavedVariables: QuestieTargetMarkerDB
+
+QuestieTargetMarker.lua
