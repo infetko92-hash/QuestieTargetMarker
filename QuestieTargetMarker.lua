@@ -846,7 +846,15 @@ local function GatherTargets(quiet, validate)
                             .. " — имя из журнала «" .. facts.title
                             .. "», у Questie было «" .. tostring(quest.Name) .. "»")
                     end
-                    if objectiveType == "monster" and id then
+                    -- Exploration/scouting zones often come with Type="monster"
+                    -- (or item) in Questie forks but describe a MAP AREA, not a
+                    -- creature. Must be checked BEFORE the type branches below,
+                    -- otherwise a monster line with an NPC id never reaches it.
+                    if isExplorationType(objective.Description, objective.Text) then
+                        if not quiet then
+                            QTM_Debug("GatherTargets: зона разведки пропущена — " .. tostring(objective.Description or objective.Text or "?"))
+                        end
+                    elseif objectiveType == "monster" and id then
                         local npcName = GetNPCName(id)
                         local targetName = GetLocalizedTargetName(objective.Description, npcName)
                         if targetName then
@@ -870,12 +878,6 @@ local function GatherTargets(quiet, validate)
                             -- text instead of dropping the mob silently.
                             local targetName = localized or npcName or GetLocalizedTargetName(objective.Description, nil)
                             AddTarget(result, seen, targetName, questName, questId, "monster", npcId, localized ~= nil, "killcredit")
-                        end
-                    -- Exploration/scouting zones often come with Type="monster" in Questie
-                    -- forks but describe a MAP AREA, not a creature. Filter them out.
-                    elseif isExplorationType(objective.Description, objective.Text) then
-                        if not quiet then
-                            QTM_Debug("GatherTargets: зона разведки пропущена — " .. tostring(objective.Description or objective.Text or "?"))
                         end
                     end
                 elseif not valid then
