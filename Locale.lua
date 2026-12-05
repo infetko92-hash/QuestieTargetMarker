@@ -62,6 +62,9 @@ L["enUS"] = {
     TARGET_OF_QUEST   = "TARGET OF QUEST",
     TARGET_LABEL      = "Target",
 
+    ROW_MORE        = " and %d more",
+    DUMP_HINT       = " (LMB - next target, RMB - previous target)",
+
     -- DumpTargets debug output
     DUMP_RAW_LINES  = "--- raw tracker lines --- version ",
     DUMP_UNAVAILABLE = "TrackerLinePool unavailable",
@@ -124,6 +127,9 @@ L["ruRU"] = {
     TARGET_OF_QUEST   = "ЦЕЛЬ ЗАДАНИЯ",
     TARGET_LABEL      = "Цель",
 
+    ROW_MORE        = " и ещё %d",
+    DUMP_HINT       = " (ЛКМ — следующая цель, ПКМ — предыдущая)",
+
     -- DumpTargets debug output
     DUMP_RAW_LINES  = "--- raw tracker lines --- версия ",
     DUMP_UNAVAILABLE = "TrackerLinePool недоступен",
@@ -151,6 +157,5 @@ L["ptBR"]    = L["enUS"]  -- бразильский португальский �
 QuestieTargetMarkerLocale = L[LOCALE] or L["enUS"]
 
 -- Для удобного доступа в коде
-local function L(key) return QuestieTargetMarkerLocale[key] or L["enUS"][key] or key end
 QTM_L = function(key) return QuestieTargetMarkerLocale[key] or L["enUS"][key] or key end
 

@@ -1156,7 +1156,7 @@ local function Refresh(quiet)
         if #namesList <= 3 then
             labelText = table.concat(namesList, ", ")
         else
-            labelText = namesList[1] .. ", " .. namesList[2] .. ", " .. namesList[3] .. " и ещё " .. (#namesList - 3)
+            labelText = namesList[1] .. ", " .. namesList[2] .. ", " .. namesList[3] .. string.format(QuestieTargetMarkerLocale.ROW_MORE, #namesList - 3)
         end
         row.label:SetText(labelText ~= "" and labelText or QuestieTargetMarkerLocale.TARGET_LABEL)
         local color = questColors[questKey]
@@ -1506,7 +1506,7 @@ local function BuildPanel()
     mini:SetBackdropBorderColor(0.20, 0.26, 0.32, 1)
     local miniTitle = mini:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     miniTitle:SetPoint("CENTER", mini, "CENTER", 0, 0)
-    miniTitle:SetText("QTM")
+    miniTitle:SetText(QuestieTargetMarkerLocale.TITLE)
     -- Size the button to the text (small padding around the glyphs).
     local miniTextWidth = miniTitle:GetStringWidth()
     if not miniTextWidth or miniTextWidth <= 0 then miniTextWidth = 32 end
@@ -1662,7 +1662,7 @@ local function DumpTargets()
 
     chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_RAW_LINES
         .. tostring(GetAddOnMetadata("QuestieTargetMarker", "Version") or "?")
-        .. " (ЛКМ — следующая цель, ПКМ — предыдущая)")
+        .. QuestieTargetMarkerLocale.DUMP_HINT)
     if type(getLine) ~= "function" then
         chat:AddMessage("|cffFF4444QTM|r " .. QuestieTargetMarkerLocale.DUMP_UNAVAILABLE)
     else
