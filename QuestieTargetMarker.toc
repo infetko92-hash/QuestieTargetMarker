@@ -2,8 +2,9 @@
 ## Title: Questie Target Marker
 ## Notes: Target and mark Questie monster objectives (macrotext-only: LMB next, RMB prev)
 ## Author: Local
-## Version: 1.0 beta
+## Version: 1.0 beta-TEST (L10N)
 ## Dependencies: Questie
 ## SavedVariables: QuestieTargetMarkerDB
 
+Locale.lua
 QuestieTargetMarker.lua

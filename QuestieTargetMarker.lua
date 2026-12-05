@@ -92,25 +92,25 @@ local function QTM_DebugShow()
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -10)
-    title:SetText("QTM Debug Log")
+    title:SetText(QuestieTargetMarkerLocale.DEBUG_TITLE)
     title:SetTextColor(0.96, 0.97, 0.98)
 
     local copyBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     copyBtn:SetSize(90, 26)
     copyBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -44, -5)
-    copyBtn:SetText("Copy All")
+    copyBtn:SetText(QuestieTargetMarkerLocale.DEBUG_COPY)
     copyBtn:SetFrameLevel(f:GetFrameLevel() + 10)
     copyBtn:SetScript("OnClick", function()
         QTM_DebugEditBox:SetFocus()
         QTM_DebugEditBox:HighlightText(0, -1)
         QTM_DebugEditBox:SetCursorPosition(0)
-        print("|cffFFAA00QTM|r Текст выделен — нажмите Ctrl+C для копирования")
+        print("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DEBUG_COPIED)
     end)
 
     local clearBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     clearBtn:SetSize(70, 26)
     clearBtn:SetPoint("RIGHT", copyBtn, "LEFT", -6, 0)
-    clearBtn:SetText("Clear")
+    clearBtn:SetText(QuestieTargetMarkerLocale.DEBUG_CLEAR)
     clearBtn:SetFrameLevel(f:GetFrameLevel() + 10)
     clearBtn:SetScript("OnClick", function()
         QTM_DebugLines = {}
@@ -1118,7 +1118,7 @@ local function Refresh(quiet)
     HideRows()
     if not frame then return end
     if #targets == 0 then
-        frame.status:SetText("Нет доступных целей")
+        frame.status:SetText(QuestieTargetMarkerLocale.STATUS_NO_TARGETS)
         frame.status:Show()
         SetStatusStripOffset(true)
         content:SetHeight(1)
@@ -1146,7 +1146,7 @@ local function Refresh(quiet)
         end
 
         local row = rows[i] or CreateRow(i)
-        row.questLabel:SetText(group.quest ~= "" and group.quest or "ЦЕЛЬ ЗАДАНИЯ")
+        row.questLabel:SetText(group.quest ~= "" and group.quest or QuestieTargetMarkerLocale.TARGET_OF_QUEST)
         -- The row lists every mob merged into this quest's macro.
         local namesList = {}
         for _, target in ipairs(group.targets) do
@@ -1158,7 +1158,7 @@ local function Refresh(quiet)
         else
             labelText = namesList[1] .. ", " .. namesList[2] .. ", " .. namesList[3] .. " и ещё " .. (#namesList - 3)
         end
-        row.label:SetText(labelText ~= "" and labelText or "Цель")
+        row.label:SetText(labelText ~= "" and labelText or QuestieTargetMarkerLocale.TARGET_LABEL)
         local color = questColors[questKey]
         row.accent:SetColorTexture(color[1], color[2], color[3], 1)
         row:SetBackdropColor(0.055, 0.06, 0.075, 0.98)
@@ -1304,7 +1304,7 @@ local function BuildPanel()
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", frame, "TOPLEFT", 18, -11)
-    title:SetText("QTM")
+    title:SetText(QuestieTargetMarkerLocale.TITLE)
     title:SetTextColor(0.96, 0.97, 0.98)
 
     -- Lock/unlock icon button: red padlock = locked, green padlock = unlocked.
@@ -1330,7 +1330,7 @@ local function BuildPanel()
 
     lockButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(locked and "Закрепить панель" or "Разблокировать панель")
+        GameTooltip:SetText(locked and QuestieTargetMarkerLocale.LOCK_TOOLTIP or QuestieTargetMarkerLocale.UNLOCK_TOOLTIP)
         GameTooltip:Show()
         self.iconLocked:SetVertexColor(1.4, 1.4, 1.4)
         self.iconUnlocked:SetVertexColor(1.4, 1.4, 1.4)
@@ -1469,7 +1469,7 @@ local function BuildPanel()
     close.icon:SetTexture(TEXTURES .. "close")
     close:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("Закрыть панель")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.CLOSE_TOOLTIP)
         GameTooltip:Show()
         self.icon:SetVertexColor(1, 0.55, 0.45)
     end)
@@ -1561,7 +1561,7 @@ local function BuildPanel()
     end)
     mini:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("Развернуть панель QTM")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.MINI_TOOLTIP)
         GameTooltip:Show()
     end)
     mini:SetScript("OnLeave", function(self) GameTooltip:Hide() end)
@@ -1580,7 +1580,7 @@ local function BuildPanel()
     minimizeBtn.icon:SetTexture(TEXTURES .. "minus")
     minimizeBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("Свернуть в мини-панель")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.MINIMIZE_TOOLTIP)
         GameTooltip:Show()
         self.icon:SetVertexColor(1, 1, 1)
     end)
@@ -1660,11 +1660,11 @@ local function DumpTargets()
     local pool = modules and modules.TrackerLinePool
     local getLine = pool and pool.GetLine
 
-    chat:AddMessage("|cffFFAA00QTM|r --- raw tracker lines --- версия "
+    chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_RAW_LINES
         .. tostring(GetAddOnMetadata("QuestieTargetMarker", "Version") or "?")
         .. " (ЛКМ — следующая цель, ПКМ — предыдущая)")
     if type(getLine) ~= "function" then
-        chat:AddMessage("|cffFF4444QTM|r TrackerLinePool недоступен")
+        chat:AddMessage("|cffFF4444QTM|r " .. QuestieTargetMarkerLocale.DUMP_UNAVAILABLE)
     else
         local shown = 0
         for index = 1, MAX_ROWS do
@@ -1692,11 +1692,11 @@ local function DumpTargets()
                 ))
             end
         end
-        chat:AddMessage("|cffFFAA00QTM|r видимых строк: " .. shown)
+        chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_VISIBLE .. shown)
     end
 
     local targets = GatherTargets()
-    chat:AddMessage("|cffFFAA00QTM|r --- итоговые цели: " .. #targets .. " ---")
+    chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_TARGETS .. #targets .. " ---")
     for index, target in ipairs(targets) do
         chat:AddMessage(string.format(
             "%d) q=%s id=%s type=%s origin=%s db=%s shown=%s loc=%s",
@@ -1744,9 +1744,7 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
             msg = Utf8Lower(TrimEdges(msg or ""))
             if msg == "drops" or msg == "дроп" then
                 QuestieTargetMarkerDB.extendedDroppers = not (QuestieTargetMarkerDB.extendedDroppers == true)
-                print("|cffFFAA00QTM|r Расширенные дропперы (DropDB): "
-                    .. (QuestieTargetMarkerDB.extendedDroppers == true and "ВКЛ" or "ВЫКЛ (только Sources)")
-                    .. " — пересобираю панель")
+                print("|cffFFAA00QTM|r " .. (QuestieTargetMarkerDB.extendedDroppers == true and QuestieTargetMarkerLocale.CHAT_DROPS_ON or QuestieTargetMarkerLocale.CHAT_DROPS_OFF))
                 if not InCombatLockdown() then
                     local ok, err = pcall(Refresh)
                     if not ok then QTM_Debug("ОШИБКА Refresh (drops toggle): " .. tostring(err)) end
@@ -1763,13 +1761,16 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
         end
         QTM_Debug("Команды /qtm и /qtmdump зарегистрированы")
 
+        -- Loaded message
+        local version = GetAddOnMetadata("QuestieTargetMarker", "Version") or "?.?.?"
+        print(string.format("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.CHAT_LOADED, version))
+
         -- v1 -> v2 migration: the saved-macro system is gone; delete leftover
         -- QTM-prefixed macros created by earlier versions (one-time).
         local deletedMacros = CleanupQtmMacros()
         if deletedMacros and deletedMacros > 0 then
             QTM_Debug("Миграция: удалено старых QTM-макросов: " .. deletedMacros)
-            print("|cffFFAA00QTM|r v2: удалено " .. deletedMacros
-                .. " старых QTM-макросов — сохранённые макросы больше не нужны")
+            print(string.format("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.CHAT_MIGRATION, deletedMacros))
         end
         if deletedMacros ~= false then
             QuestieTargetMarkerDB.managedMacros = nil
