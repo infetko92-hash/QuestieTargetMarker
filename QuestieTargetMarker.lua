@@ -478,6 +478,50 @@ local function HasNonAscii(value)
     return false
 end
 
+---True when the objective text describes a MAP EXPLORATION / SCOUTING zone,
+---not a creature. Questie forks sometimes label these as Type="monster"
+---with an NPC id, but the objective text contains only a zone name.
+---Detection heuristics (any match is enough):
+---  - contains the word "разведать" (разведать Аубердин)
+---  - contains the word "обследовать" (обследовать пещеру)
+---  - contains the word "исследовать" (исследовать остров)
+---  - contains the word "расследовать" (расследовать дело)
+---  - starts with a known location-type word (Локация: ... or Location: ...)
+---  - ALL-CAPS location header (CAPSLOCK means Questie formatted the zone name)
+local _exploreWords
+local function isExplorationType(description, text)
+    local t = description or text
+    if type(t) ~= "string" or #t == 0 then return false end
+    if not _exploreWords then
+        _exploreWords = {
+            [Utf8Lower("разведать")] = true,
+            [Utf8Lower("обследовать")] = true,
+            [Utf8Lower("исследовать")] = true,
+            [Utf8Lower("расследовать")] = true,
+            [Utf8Lower("разведка")] = true,
+            [Utf8Lower("explore")] = true,
+            [Utf8Lower("scout")] = true,
+            [Utf8Lower("investigate")] = true,
+            [Utf8Lower("search")] = true,
+        }
+    end
+    local lower = Utf8Lower(NormalizeSpaces(t))
+    -- Word-boundary prefix match on common exploration verbs
+    for word in string.gmatch(lower, "%S+") do
+        if _exploreWords[word] then return true end
+    end
+    -- Explicit location header (Questie formats zone names like "Локация: <zone>"
+    -- or "Location: <zone>" or "<ZONE>")
+    if string.find(lower, "^локация%s*[:%-]") or string.find(lower, "^location%s*[:%-]") then
+        return true
+    end
+    -- ALL-CAPS zone name (Questie capitalizes zone-only objectives)
+    if lower == string.upper(t) and #t > 3 and not string.match(lower, "%d") then
+        return true
+    end
+    return false
+end
+
 local function AddTarget(targets, seen, name, questName, questId, entityType, entityId, localizedName, origin)
     if type(name) ~= "string" or name == "" or string.find(name, "[\r\n]") then return end
     local key = string.lower(name)
@@ -826,6 +870,12 @@ local function GatherTargets(quiet, validate)
                             -- text instead of dropping the mob silently.
                             local targetName = localized or npcName or GetLocalizedTargetName(objective.Description, nil)
                             AddTarget(result, seen, targetName, questName, questId, "monster", npcId, localized ~= nil, "killcredit")
+                        end
+                    -- Exploration/scouting zones often come with Type="monster" in Questie
+                    -- forks but describe a MAP AREA, not a creature. Filter them out.
+                    elseif isExplorationType(objective.Description, objective.Text) then
+                        if not quiet then
+                            QTM_Debug("GatherTargets: зона разведки пропущена — " .. tostring(objective.Description or objective.Text or "?"))
                         end
                     end
                 elseif not valid then
