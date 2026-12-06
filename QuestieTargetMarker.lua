@@ -10,6 +10,8 @@ local scrollFrame
 local content
 local updateElapsed = 0
 local refreshPending = false
+-- True while the mini window is shown only because combat auto-hide did it.
+local combatMiniShown = false
 local ROW_HEIGHT = 48
 local ZONE_HEADER_HEIGHT = 20
 local ROW_GAP = 6
@@ -36,8 +38,6 @@ local lineLogCache = {}
 -- Header button icons (TGA with alpha, shipped in the addon's Textures folder).
 local TEXTURES = "Interface\\AddOns\\QuestieTargetMarker\\Textures\\"
 QuestieTargetMarkerDB = QuestieTargetMarkerDB or {}
--- The theme setting was removed; drop the stale saved key.
-QuestieTargetMarkerDB.theme = nil
 
 -- =============================================================================
 -- SETTINGS: opacity, text/window scale (persisted in SavedVariables)
@@ -104,6 +104,12 @@ local function GroupByZone()
     if v == nil then return true end
     return v == true
 end
+---Auto-hide the panel in combat is on unless turned off in the settings.
+local function AutoHideInCombat()
+    local v = QuestieTargetMarkerDB and QuestieTargetMarkerDB.autoHideInCombat
+    if v == nil then return true end
+    return v == true
+end
 ---Collapsed zones persist in SavedVariables (zone name -> true).
 local function IsZoneCollapsed(zone)
     local collapsed = QuestieTargetMarkerDB and QuestieTargetMarkerDB.collapsedZones
@@ -154,6 +160,30 @@ end
 local function QTM_DebugSection(title)
     QTM_Debug("")
     QTM_Debug("=== " .. title .. " ===")
+end
+
+---Addon version for chat/debug output. GetAddOnMetadata no longer exists on
+---newer clients, so it is called only when present (an unguarded call aborts
+---the whole PLAYER_LOGIN handler on those clients).
+local function AddonVersion()
+    if GetAddOnMetadata then
+        local ok, version = pcall(GetAddOnMetadata, ADDON_NAME, "Version")
+        if ok and type(version) == "string" and version ~= "" then return version end
+    end
+    return "?"
+end
+
+---Persistent diagnostics. The in-game debug log is wiped when its window is
+---first opened, so combat facts are mirrored into SavedVariables where they
+---survive /reload and can be read from the saved file on disk.
+local function QTM_Diag(key, value)
+    if type(QuestieTargetMarkerDB) ~= "table" then return end
+    local diag = QuestieTargetMarkerDB.diag
+    if type(diag) ~= "table" then
+        diag = {}
+        QuestieTargetMarkerDB.diag = diag
+    end
+    diag[key] = value
 end
 
 local function QTM_DebugShow()
@@ -257,7 +287,7 @@ local function QTM_DebugShow()
 
     -- Seed with basic info immediately
     local addonTitle = GetAddOnMetadata and (GetAddOnMetadata(ADDON_NAME, "Title") or "?") or "?"
-    local version = GetAddOnMetadata and (GetAddOnMetadata(ADDON_NAME, "Version") or "?.?.?") or "?.?.?"
+    local version = AddonVersion()
     QTM_Debug("QTM Debug started: " .. tostring(addonTitle) .. " v" .. tostring(version))
     QTM_Debug("Player: " .. (UnitName("player") or "?") .. " | " .. (GetRealmName() or "?"))
     QTM_Debug("Interface: " .. tostring((select(4, GetBuildInfo()))))
@@ -1436,6 +1466,32 @@ local function ApplyWindowScale()
     return true
 end
 
+---Registers the secure combat-visibility driver. The driver runs a restricted
+---snippet, so the panel can be hidden in combat without tainting (a plain
+---Hide() on a frame holding secure buttons is blocked there). Protected calls
+---are skipped in combat: the driver is (re)registered after the fight.
+local function SyncCombatAutoHide()
+    if not frame or not frame.miniPanel or InCombatLockdown() then
+        QTM_Diag("driver", "skip (combat or no panel)")
+        return
+    end
+    -- Only manage the driver while the window is in its normal (expanded)
+    -- state: minimizing/closing has its own saved state and the driver must
+    -- not force the panel back open afterwards.
+    local state = QuestieTargetMarkerDB.windowState or "normal"
+    if AutoHideInCombat() and state == "normal" then
+        local ok, err = pcall(RegisterStateDriver, frame, "combathide", "[combat] hide; show")
+        QTM_Diag("driver", ok and "registered" or ("register error: " .. tostring(err)))
+        QTM_Diag("registerType", type(RegisterStateDriver))
+        QTM_Debug("Автоскрытие в бою: драйвер включён")
+    else
+        UnregisterStateDriver(frame, "combathide")
+        QTM_Diag("driver", "unregistered (setting=" .. tostring(AutoHideInCombat()) .. ", state=" .. state .. ")")
+        QTM_Debug("Автоскрытие в бою: драйвер выключен (настройка="
+            .. tostring(AutoHideInCombat()) .. ", состояние=" .. state .. ")")
+    end
+end
+
 local function CreateRow(index)
     local row = CreateFrame("Button", nil, content, "SecureActionButtonTemplate,BackdropTemplate")
     row:SetSize(content:GetWidth() - 10, ROW_HEIGHT)
@@ -1747,16 +1803,17 @@ local function HSVtoRGB(h, s, v)
 end
 
 -- =============================================================================
--- SETTINGS MENU: opened by the "S" button in the header. Rows:
---   1. window opacity (panel background only)   2. text scale
---   3. window scale   4. turn-in targets toggle
---   5. group by zone toggle  6. zone text scale  7. debug log
+-- SETTINGS MENU: opened by the "S" button in the header. Sliders first:
+--   1. window opacity   2. text scale   3. window scale   4. zone text scale
+-- then the feature checkboxes:
+--   5. turn-in targets  6. group by zone  7. auto-hide in combat
+--   8. debug log
 -- =============================================================================
 local function CreateSettingsMenu()
     local L = QuestieTargetMarkerLocale
     local t = THEME
     local menu = CreateFrame("Frame", "QTMSettingsMenu", frame, "BackdropTemplate")
-    menu:SetSize(300, 380)
+    menu:SetSize(300, 382)
     menu:SetPoint("CENTER", frame, "CENTER", 0, 0)
     menu:SetFrameLevel(frame:GetFrameLevel() + 60)
     menu:SetMovable(true)
@@ -1862,6 +1919,39 @@ local function CreateSettingsMenu()
         return btn
     end
 
+    ---Small square checkbox right after the caption text. onToggle gets the
+    ---new checked state; the box is filled with the accent check texture.
+    local function NewCheckbox(row, checked, onToggle)
+        local cb = CreateFrame("Button", nil, row, "BackdropTemplate")
+        cb:SetSize(16, 16)
+        cb:SetPoint("LEFT", row.label, "RIGHT", 10, 0)
+        cb:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
+        cb:SetBackdropColor(THEME.rowBg[1], THEME.rowBg[2], THEME.rowBg[3], 1)
+        cb:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
+        cb.mark = cb:CreateTexture(nil, "ARTWORK")
+        cb.mark:SetAllPoints()
+        cb.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+        cb.mark:SetVertexColor(THEME.accent[1], THEME.accent[2], THEME.accent[3], 1)
+        cb.checked = checked == true
+        local function Update()
+            cb.mark:SetShown(cb.checked)
+        end
+        Update()
+        cb:SetScript("OnEnter", function(self)
+            self:SetBackdropBorderColor(1, 0.68, 0.22, 1)
+        end)
+        cb:SetScript("OnLeave", function(self)
+            self:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
+        end)
+        cb:SetScript("OnClick", function(self)
+            self.checked = not self.checked
+            Update()
+            if onToggle then onToggle(self.checked) end
+        end)
+        return cb
+    end
+
+    -- Sliders first: appearance and text scales
     -- 1) Window opacity: the panel backdrop only, buttons stay opaque
     local row1 = NewRow(-40)
     row1.label:SetText(L.SETTINGS_OPACITY)
@@ -1895,47 +1985,48 @@ local function CreateSettingsMenu()
             ApplyWindowScale()
         end)
 
-    -- 4) Turn-in targets toggle
+    -- 4) Zone caption text scale (independent from the rows' text scale)
     local row4 = NewRow(-172)
-    row4.label:SetText(L.SETTINGS_TURNIN)
-    local turnInBtn
-    local function UpdateTurnInBtn()
-        turnInBtn.label:SetText(ShowTurnIn() and L.SETTINGS_TURNIN_ON or L.SETTINGS_TURNIN_OFF)
-    end
-    turnInBtn = NewButton(row4, "", function()
-        QuestieTargetMarkerDB.showTurnIn = not ShowTurnIn()
-        UpdateTurnInBtn()
-        if not InCombatLockdown() then Refresh(true) end
-    end)
-    UpdateTurnInBtn()
-
-    -- 5) Group by zone toggle
-    local row5 = NewRow(-216)
-    row5.label:SetText(L.SETTINGS_ZONEGROUP)
-    local zoneBtn
-    local function UpdateZoneBtn()
-        zoneBtn.label:SetText(GroupByZone() and L.SETTINGS_ZONEGROUP_ON or L.SETTINGS_ZONEGROUP_OFF)
-    end
-    zoneBtn = NewButton(row5, "", function()
-        QuestieTargetMarkerDB.groupByZone = not GroupByZone()
-        UpdateZoneBtn()
-        if not InCombatLockdown() then Refresh(true) end
-    end)
-    UpdateZoneBtn()
-
-    -- 6) Zone caption text scale (independent from the rows' text scale)
-    local row6 = NewRow(-260)
-    row6.label:SetText(L.SETTINGS_ZONETEXT)
-    NewSlider(row6, 80, 160, math.floor(ZoneTextScale() * 100 + 0.5), function(v) return v .. "%" end,
+    row4.label:SetText(L.SETTINGS_ZONETEXT)
+    NewSlider(row4, 80, 160, math.floor(ZoneTextScale() * 100 + 0.5), function(v) return v .. "%" end,
         function(v)
             QuestieTargetMarkerDB.zoneTextScale = v / 100
             LayoutRows()
         end)
 
-    -- 7) Debug log (bottom row)
-    local row7 = NewRow(-304)
-    row7.label:SetText(L.SETTINGS_DEBUG)
-    NewButton(row7, L.SETTINGS_DEBUG_OPEN, function() QTM_DebugShow() end)
+    -- Checkboxes below: feature toggles (compact rows, one line each)
+    -- 5) Turn-in targets toggle
+    local row5 = NewRow(-216)
+    row5:SetHeight(24)
+    row5.label:SetText(L.SETTINGS_TURNIN)
+    NewCheckbox(row5, ShowTurnIn(), function(checked)
+        QuestieTargetMarkerDB.showTurnIn = checked
+        if not InCombatLockdown() then Refresh(true) end
+    end)
+
+    -- 6) Group by zone toggle
+    local row6 = NewRow(-246)
+    row6:SetHeight(24)
+    row6.label:SetText(L.SETTINGS_ZONEGROUP)
+    NewCheckbox(row6, GroupByZone(), function(checked)
+        QuestieTargetMarkerDB.groupByZone = checked
+        if not InCombatLockdown() then Refresh(true) end
+    end)
+
+    -- 7) Auto-hide in combat toggle
+    local row7 = NewRow(-276)
+    row7:SetHeight(24)
+    row7.label:SetText(L.SETTINGS_COMBATHIDE)
+    NewCheckbox(row7, AutoHideInCombat(), function(checked)
+        QuestieTargetMarkerDB.autoHideInCombat = checked
+        SyncCombatAutoHide()
+        if not InCombatLockdown() then Refresh(true) end
+    end)
+
+    -- 8) Debug log (bottom row)
+    local row8 = NewRow(-306)
+    row8.label:SetText(L.SETTINGS_DEBUG)
+    NewButton(row8, L.SETTINGS_DEBUG_OPEN, function() QTM_DebugShow() end)
 
     -- Recolours every menu element from the fixed palette. Called once at
     -- creation and again from ApplyTheme on appearance updates.
@@ -2019,7 +2110,18 @@ local function BuildPanel()
     end
     QTM_Debug("BuildPanel: начинаю сборку панели")
     local saved = QuestieTargetMarkerDB or {}
-    frame = CreateFrame("Frame", "QuestieTargetMarkerPanel", UIParent, "BackdropTemplate")
+    frame = CreateFrame("Frame", "QuestieTargetMarkerPanel", UIParent, "SecureHandlerStateTemplate,BackdropTemplate")
+    -- Secure visibility snippet: combat locks the panel, so only this
+    -- restricted handler may hide/show it. The mini window is not protected,
+    -- so it is toggled from the combat event handler instead (no frame refs:
+    -- SetFrameRef is not available on this client).
+    frame:SetAttribute("_onstate-combathide", [[
+        if newstate == "show" then
+            self:Show()
+        else
+            self:Hide()
+        end
+    ]])
     frame:SetSize(saved.width or 420, saved.height or 480)
     if saved.point then
         frame:SetPoint(saved.point, UIParent, saved.relativePoint or saved.point, saved.x or 0, saved.y or 0)
@@ -2262,6 +2364,7 @@ local function BuildPanel()
         end
         frame:Hide()
         QuestieTargetMarkerDB.windowState = "hidden"
+        SyncCombatAutoHide()
         QTM_Debug("Окно закрыто (состояние сохранено)")
     end)
 
@@ -2331,6 +2434,7 @@ local function BuildPanel()
         self:Hide()
         frame:Show()
         QuestieTargetMarkerDB.windowState = "normal"
+        SyncCombatAutoHide()
         QTM_Debug("Окно развернуто из мини-панели (состояние сохранено)")
         if not InCombatLockdown() then
             local ok, err = pcall(Refresh)
@@ -2374,6 +2478,7 @@ local function BuildPanel()
         frame:Hide()
         mini:Show()
         QuestieTargetMarkerDB.windowState = "minimized"
+        SyncCombatAutoHide()
         QTM_Debug("Окно свернуто в мини-панель (состояние сохранено)")
     end)
 
@@ -2431,6 +2536,8 @@ local function BuildPanel()
     ApplyTheme()
     ApplyTextScale()
     ApplyWindowScale()
+    -- Register the secure combat auto-hide driver (no-op if disabled).
+    SyncCombatAutoHide()
     -- Apply the restored panel width before rows are measured for the first time.
     LayoutRows()
     -- The first Refresh is scheduled from PLAYER_LOGIN (delayed), not here:
@@ -2439,17 +2546,23 @@ local function BuildPanel()
 end
 
 local function TogglePanel()
+    if InCombatLockdown() then
+        QTM_Debug("/qtm: в бою нельзя менять видимость панели")
+        return
+    end
     BuildPanel()
     if frame:IsShown() then
         frame:Hide()
         frame.miniPanel:Hide()
         QuestieTargetMarkerDB.windowState = "hidden"
+        SyncCombatAutoHide()
         QTM_Debug("/qtm: панель скрыта (состояние сохранено)")
     elseif frame.miniPanel and frame.miniPanel:IsShown() then
         -- Minimized before: /qtm restores the full panel.
         frame.miniPanel:Hide()
         frame:Show()
         QuestieTargetMarkerDB.windowState = "normal"
+        SyncCombatAutoHide()
         QTM_Debug("/qtm: панель развернута из мини-панели")
         if not InCombatLockdown() then
             local ok, err = pcall(Refresh)
@@ -2458,6 +2571,7 @@ local function TogglePanel()
     else
         frame:Show()
         QuestieTargetMarkerDB.windowState = "normal"
+        SyncCombatAutoHide()
         QTM_Debug("/qtm: панель показана (состояние сохранено)")
         if not InCombatLockdown() then
             local ok, err = pcall(Refresh)
@@ -2475,7 +2589,7 @@ local function DumpTargets()
     local getLine = pool and pool.GetLine
 
     chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_RAW_LINES
-        .. tostring(GetAddOnMetadata("QuestieTargetMarker", "Version") or "?")
+        .. AddonVersion()
         .. QuestieTargetMarkerLocale.DUMP_HINT)
     if type(getLine) ~= "function" then
         chat:AddMessage("|cffFF4444QTM|r " .. QuestieTargetMarkerLocale.DUMP_UNAVAILABLE)
@@ -2531,6 +2645,7 @@ eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("QUEST_LOG_UPDATE")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:SetScript("OnEvent", function(_, event, addonName)
     QTM_Debug("EVENT: " .. tostring(event) .. (addonName and (" addon=" .. tostring(addonName)) or ""))
@@ -2540,11 +2655,19 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
         -- v1 managed list (used only by the one-time migration cleanup).
         QuestieTargetMarkerDB = QuestieTargetMarkerDB or {}
         managedMacros = QuestieTargetMarkerDB.managedMacros or {}
+        -- SavedVariables only exist after ADDON_LOADED: drop the theme key
+        -- left over from builds that had a theme switcher.
+        QuestieTargetMarkerDB.theme = nil
         -- Questie is a TOC dependency and loads before this addon, so its
         -- ADDON_LOADED fires before this file exists; build on our own event.
         QTM_Debug("ADDON_LOADED: строю панель")
         local ok, err = pcall(BuildPanel)
-        if not ok then QTM_Debug("ОШИБКА BuildPanel: " .. tostring(err)) end
+        if not ok then
+            QTM_Debug("ОШИБКА BuildPanel: " .. tostring(err))
+            QTM_Diag("buildError", tostring(err))
+        else
+            QTM_Diag("buildError", nil)
+        end
     end
     if event == "PLAYER_LOGIN" then
         if not frame then
@@ -2576,7 +2699,7 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
         QTM_Debug("Команды /qtm и /qtmdump зарегистрированы")
 
         -- Loaded message
-        local version = GetAddOnMetadata("QuestieTargetMarker", "Version") or "?.?.?"
+        local version = AddonVersion()
         print(string.format("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.CHAT_LOADED, version))
 
         -- v1 -> v2 migration: the saved-macro system is gone; delete leftover
@@ -2658,9 +2781,33 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
             end)
         end
     end
+    if event == "PLAYER_REGEN_DISABLED" then
+        -- The secure driver hides the protected panel; the mini window is a
+        -- normal frame, so it can be shown from here even in combat.
+        if AutoHideInCombat() and frame and frame.miniPanel
+            and (QuestieTargetMarkerDB.windowState or "normal") == "normal" then
+            frame.miniPanel:Show()
+            combatMiniShown = true
+        end
+        -- Give the secure driver a moment, then record what it actually did.
+        C_Timer.After(0.3, function()
+            QTM_Diag("combatStart", "panel=" .. tostring(frame and frame:IsShown())
+                .. " mini=" .. tostring(frame and frame.miniPanel and frame.miniPanel:IsShown()))
+        end)
+    end
     if event == "PLAYER_REGEN_ENABLED" and refreshPending then
         local ok, err = pcall(Refresh)
         if not ok then QTM_Debug("ОШИБКА Refresh (REGEN_ENABLED): " .. tostring(err)) end
+    end
+    if event == "PLAYER_REGEN_ENABLED" then
+        if combatMiniShown then
+            combatMiniShown = false
+            if frame and frame.miniPanel then frame.miniPanel:Hide() end
+        end
+        QTM_Diag("combatEnd", "panel=" .. tostring(frame and frame:IsShown())
+            .. " mini=" .. tostring(frame and frame.miniPanel and frame.miniPanel:IsShown()))
+        -- Registers the auto-hide driver if the panel was built during combat.
+        SyncCombatAutoHide()
     end
     -- PLAYER_ENTERING_WORLD fires on zone entry and is our most reliable
     -- initialization hook on Forever/older clients where PLAYER_LOGIN may come
