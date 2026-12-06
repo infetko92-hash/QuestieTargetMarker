@@ -66,7 +66,7 @@ WoW_/_forever_/Interface/AddOns/QuestieTargetMarker/QuestieTargetMarker.toc
 ## 🛠 Технические детали
 
 - **Язык:** Lua
-- **Версия QTM:** 1.0.1 beta
+- **Версия QTM:** 1.0.2
 - **Совместимость:** World of Warcraft Forever, русский клиент
 
 ---

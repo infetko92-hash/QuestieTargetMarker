@@ -1111,8 +1111,8 @@ local function ApplyFontScale(fs, scale)
     end
 end
 
----Scrollbar and resize grip follow the panel opacity, but never vanish
----completely: at least 1% alpha is kept so they stay findable.
+---Scrollbar follows the panel opacity, but never vanishes completely:
+---at least 1% alpha is kept so it stays findable.
 local function ApplyAuxOpacity(alpha)
     local a = math.max(0.01, alpha)
     if frame and frame.track then
@@ -1120,7 +1120,6 @@ local function ApplyAuxOpacity(alpha)
         frame.track:SetBackdropBorderColor(THEME.trackBorder[1], THEME.trackBorder[2], THEME.trackBorder[3], a)
     end
     if slider then slider:SetAlpha(a) end
-    if frame and frame.resizeGrip then frame.resizeGrip:SetAlpha(a) end
 end
 
 ---Theme colours on the main panel (background, header, accent, scrollbar).
@@ -1150,8 +1149,8 @@ local function ApplyTheme()
     ApplyAuxOpacity(a)
 end
 
----Opacity: the panel backdrop plus the scrollbar/resize grip (floored at 1%),
----never the buttons.
+---Opacity: the panel backdrop plus the scrollbar (floored at 1%), never the
+---buttons or the resize grip.
 local function ApplyOpacity()
     if not frame then return end
     local t = THEME
@@ -1749,6 +1748,8 @@ local function BuildPanel()
         lockButton.iconUnlocked:SetShown(locked ~= true)
         lockButton.iconLocked:SetVertexColor(1, 1, 1)
         lockButton.iconUnlocked:SetVertexColor(1, 1, 1)
+        -- The resize grip is an unlocked-only affordance.
+        if frame.resizeGrip then frame.resizeGrip:SetShown(locked ~= true) end
     end
     LockColors()
 
@@ -1885,6 +1886,8 @@ local function BuildPanel()
         end
     end)
     frame.resizeGrip = resizeGrip
+    -- Locked panels cannot be resized, so the grip is hidden then.
+    resizeGrip:SetShown(locked ~= true)
 
     local close = CreateFrame("Button", "QTM_CloseButton", frame)
     close:SetSize(15, 15)
