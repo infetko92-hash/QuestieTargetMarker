@@ -2,10 +2,6 @@
 
 > Простой помощник для аддона [Questie](https://github.com/Questie/Questie) — один клик по цели в панели, и монстр помечен меткой прямо в игре.
 
-![QTM в действии](docs/screenshot.png)
-
-![Настройки QTM](docs/settings.png)
-
 ---
 
 ## ✨ Что умеет
