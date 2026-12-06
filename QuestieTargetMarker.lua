@@ -33,6 +33,73 @@ local lineLogCache = {}
 -- Header button icons (TGA with alpha, shipped in the addon's Textures folder).
 local TEXTURES = "Interface\\AddOns\\QuestieTargetMarker\\Textures\\"
 QuestieTargetMarkerDB = QuestieTargetMarkerDB or {}
+-- The theme setting was removed; drop the stale saved key.
+QuestieTargetMarkerDB.theme = nil
+
+-- =============================================================================
+-- SETTINGS: opacity, text/window scale (persisted in SavedVariables)
+-- =============================================================================
+-- One fixed colour scheme (the classic QTM dark look). Only the PANEL
+-- background follows the opacity setting: buttons and rows are separate
+-- frames and stay fully opaque.
+local THEME = {
+    frameBg = {0.08, 0.10, 0.13}, frameBorder = {0.20, 0.26, 0.32},
+    header = {0.07, 0.10, 0.13}, accent = {0.95, 0.48, 0.16},
+    rowBg = {0.055, 0.06, 0.075}, title = {0.96, 0.97, 0.98},
+    label = {0.94, 0.96, 0.98}, quest = {0.63, 0.72, 0.79},
+    status = {1, 0.68, 0.32},
+    trackBg = {0.07, 0.09, 0.11}, trackBorder = {0.17, 0.22, 0.27},
+    menuBg = {0.06, 0.07, 0.09}, menuBorder = {0.25, 0.32, 0.40},
+}
+
+---Millisecond timer for the performance lines in the debug log.
+---debugprofilestop() is the high-resolution WoW timer; GetTime() is the
+---fallback for clients that do not expose it.
+local function ProfStart()
+    return debugprofilestop and debugprofilestop() or ((GetTime and GetTime() or 0) * 1000)
+end
+local function ProfMs(startedAt)
+    local now = debugprofilestop and debugprofilestop() or ((GetTime and GetTime() or 0) * 1000)
+    return now - startedAt
+end
+
+---Flat button in the panel style (backdrop + centered label, accent border on
+---hover). Shared by the settings menu and the debug log window.
+local function CreateFlatButton(parent, width, height, text, onClick)
+    local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    btn:SetSize(width, height)
+    btn:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
+    btn:SetBackdropColor(THEME.rowBg[1], THEME.rowBg[2], THEME.rowBg[3], 1)
+    btn:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
+    btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    btn.label:SetPoint("CENTER", 0, 0)
+    btn.label:SetText(text)
+    btn.label:SetTextColor(THEME.label[1], THEME.label[2], THEME.label[3])
+    btn:SetScript("OnEnter", function(self)
+        self:SetBackdropBorderColor(1, 0.68, 0.22, 1)
+    end)
+    btn:SetScript("OnLeave", function(self)
+        self:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
+    end)
+    btn:SetScript("OnClick", onClick)
+    return btn
+end
+local function PanelOpacity()
+    local a = QuestieTargetMarkerDB and QuestieTargetMarkerDB.opacity
+    if type(a) == "number" and a >= 0.05 and a <= 1 then return a end
+    return 0.98
+end
+local function TextScale()
+    local s = QuestieTargetMarkerDB and QuestieTargetMarkerDB.textScale
+    if type(s) == "number" and s >= 0.5 and s <= 2 then return s end
+    return 1
+end
+local function WindowScale()
+    local s = QuestieTargetMarkerDB and QuestieTargetMarkerDB.windowScale
+    if type(s) == "number" and s >= 0.5 and s <= 2 then return s end
+    return 1
+end
+
 
 -- =============================================================================
 -- DEBUG FRAME: floating panel with all debug info, copyable text
@@ -41,13 +108,20 @@ local QTM_DebugLines = {}
 local QTM_DebugFrame = nil
 local QTM_DebugEditBox = nil
 local QTM_DebugTimeStart = GetTime and GetTime() or 0
+-- The log is recorded even while its window is closed (the 2-second
+-- auto-refresh writes to it), so the buffer is capped to keep memory flat.
+local QTM_DEBUG_MAX_LINES = 1000
 
 local function QTM_Debug(msg)
     local t = format("%.3f", (GetTime and GetTime() or 0) - QTM_DebugTimeStart)
     local line = format("[%s] %s", t, tostring(msg))
-    QTM_DebugLines[#QTM_DebugLines + 1] = line
+    local lines = QTM_DebugLines
+    lines[#lines + 1] = line
+    if #lines > QTM_DEBUG_MAX_LINES then
+        table.remove(lines, 1)
+    end
     if QTM_DebugEditBox then
-        QTM_DebugEditBox:SetText(table.concat(QTM_DebugLines, "\n"))
+        QTM_DebugEditBox:SetText(table.concat(lines, "\n"))
     end
 end
 
@@ -68,8 +142,8 @@ local function QTM_DebugShow()
     f:SetSize(520, 420)
     f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     f:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
-    f:SetBackdropColor(0.06, 0.07, 0.09, 0.98)
-    f:SetBackdropBorderColor(0.25, 0.32, 0.40, 1)
+    f:SetBackdropColor(THEME.frameBg[1], THEME.frameBg[2], THEME.frameBg[3], 0.98)
+    f:SetBackdropBorderColor(THEME.frameBorder[1], THEME.frameBorder[2], THEME.frameBorder[3], 1)
     f:SetMovable(true)
     f:EnableMouse(true)
     f:SetFrameStrata("DIALOG")
@@ -78,48 +152,43 @@ local function QTM_DebugShow()
     f:SetScript("OnDragStart", function(self) self:StartMoving() end)
     f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
 
+    -- Header strip + accent line, exactly like the main window.
     local header = f:CreateTexture(nil, "ARTWORK")
     header:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -2)
     header:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
-    header:SetHeight(36)
-    header:SetColorTexture(0.07, 0.10, 0.13, 1)
+    header:SetHeight(28)
+    header:SetColorTexture(THEME.header[1], THEME.header[2], THEME.header[3], 1)
 
     local headerLine = f:CreateTexture(nil, "ARTWORK")
     headerLine:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
     headerLine:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
     headerLine:SetHeight(2)
-    headerLine:SetColorTexture(0.95, 0.48, 0.16, 1)
+    headerLine:SetColorTexture(THEME.accent[1], THEME.accent[2], THEME.accent[3], 1)
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -10)
-    title:SetText("QTM Debug Log")
-    title:SetTextColor(0.96, 0.97, 0.98)
+    title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -8)
+    title:SetText(QuestieTargetMarkerLocale.DEBUG_TITLE)
+    title:SetTextColor(THEME.title[1], THEME.title[2], THEME.title[3])
 
-    local copyBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    copyBtn:SetSize(90, 26)
-    copyBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -44, -5)
-    copyBtn:SetText("Copy All")
-    copyBtn:SetFrameLevel(f:GetFrameLevel() + 10)
-    copyBtn:SetScript("OnClick", function()
+    local copyBtn = CreateFlatButton(f, 90, 20, QuestieTargetMarkerLocale.DEBUG_COPY, function()
         QTM_DebugEditBox:SetFocus()
         QTM_DebugEditBox:HighlightText(0, -1)
         QTM_DebugEditBox:SetCursorPosition(0)
-        print("|cffFFAA00QTM|r Текст выделен — нажмите Ctrl+C для копирования")
+        print("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DEBUG_COPIED)
     end)
+    copyBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -6)
+    copyBtn:SetFrameLevel(f:GetFrameLevel() + 10)
 
-    local clearBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    clearBtn:SetSize(70, 26)
-    clearBtn:SetPoint("RIGHT", copyBtn, "LEFT", -6, 0)
-    clearBtn:SetText("Clear")
-    clearBtn:SetFrameLevel(f:GetFrameLevel() + 10)
-    clearBtn:SetScript("OnClick", function()
+    local clearBtn = CreateFlatButton(f, 70, 20, QuestieTargetMarkerLocale.DEBUG_CLEAR, function()
         QTM_DebugLines = {}
         QTM_DebugEditBox:SetText("")
     end)
+    clearBtn:SetPoint("RIGHT", copyBtn, "LEFT", -6, 0)
+    clearBtn:SetFrameLevel(f:GetFrameLevel() + 10)
 
     local closeBtn = CreateFrame("Button", nil, f)
-    closeBtn:SetSize(26, 26)
-    closeBtn:SetPoint("RIGHT", f, "TOPRIGHT", -8, -5)
+    closeBtn:SetSize(20, 20)
+    closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
     closeBtn:SetFrameLevel(f:GetFrameLevel() + 10)
     closeBtn:EnableMouse(true)
     closeBtn:RegisterForClicks("LeftButtonUp")
@@ -132,14 +201,24 @@ local function QTM_DebugShow()
     closeBtn:SetScript("OnClick", function() f:Hide() end)
 
     local sf = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    sf:SetSize(496, 366)
-    sf:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -44)
+    sf:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -38)
+    sf:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -28, 12)
+
+    -- The template scrollbar stays functional but is tinted to the panel accent.
+    if sf.ScrollBar then
+        if sf.ScrollBar.ScrollUpButton then sf.ScrollBar.ScrollUpButton:Hide() end
+        if sf.ScrollBar.ScrollDownButton then sf.ScrollBar.ScrollDownButton:Hide() end
+        local thumb = sf.ScrollBar.GetThumbTexture and sf.ScrollBar:GetThumbTexture()
+        if thumb then
+            thumb:SetColorTexture(THEME.accent[1], THEME.accent[2], THEME.accent[3], 1)
+        end
+    end
 
     local eb = CreateFrame("EditBox", nil, sf)
     eb:SetMultiLine(true)
-    eb:SetWidth(470)
+    eb:SetWidth(440)
     eb:SetFontObject(GameFontHighlightSmall)
-    eb:SetTextColor(0.85, 0.92, 0.98)
+    eb:SetTextColor(THEME.label[1], THEME.label[2], THEME.label[3])
     eb:SetText("")
     eb:EnableMouse(true)
     eb:SetAutoFocus(false)
@@ -151,11 +230,17 @@ local function QTM_DebugShow()
     QTM_DebugEditBox = eb
 
     -- Seed with basic info immediately
-    local title = GetAddOnMetadata and (GetAddOnMetadata(ADDON_NAME, "Title") or "?") or "?"
+    local addonTitle = GetAddOnMetadata and (GetAddOnMetadata(ADDON_NAME, "Title") or "?") or "?"
     local version = GetAddOnMetadata and (GetAddOnMetadata(ADDON_NAME, "Version") or "?.?.?") or "?.?.?"
-    QTM_Debug("QTM Debug started: " .. tostring(title) .. " v" .. tostring(version))
+    QTM_Debug("QTM Debug started: " .. tostring(addonTitle) .. " v" .. tostring(version))
     QTM_Debug("Player: " .. (UnitName("player") or "?") .. " | " .. (GetRealmName() or "?"))
     QTM_Debug("Interface: " .. tostring((select(4, GetBuildInfo()))))
+    -- Memory snapshot: addon footprint and total Lua heap (useful for leak checks).
+    if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage then
+        UpdateAddOnMemoryUsage()
+        QTM_Debug(string.format("Memory: addon=%.0f KB, Lua=%.0f KB",
+            GetAddOnMemoryUsage(ADDON_NAME) or 0, collectgarbage("count")))
+    end
     QTM_Debug("")
 
     f:Show()
@@ -460,13 +545,15 @@ local function ArmDirectional(row, bodies, names, position)
     row:SetAttribute("macrotext1", bodies[lmb] or "")
     row:SetAttribute("macrotext2", bodies[rmb] or "")
     row.cycleIndex = lmb
-    if n > 1 and row.label then
-        -- ASCII-only hint без префиксов кнопок: клик берёт первое имя,
-        -- следующий клик — второе. Стрелки и «·» в шрифтах панели 16001
-        -- отсутствуют (рисуются квадратами), поэтому только ASCII.
-        local afterIdx = (lmb % n) + 1
-        row.label:SetText((names[lmb] or "?") .. " (" .. lmb .. "/" .. n
-            .. ")  -  " .. (names[afterIdx] or "?") .. " (" .. afterIdx .. "/" .. n .. ")")
+    if row.label then
+        -- Show only the CURRENT target and its position in the cycle
+        -- ("Ужасающий кондор (1/4)"), never the whole list.
+        local current = names[lmb] or "?"
+        if n > 1 then
+            row.label:SetText(current .. "  (" .. lmb .. "/" .. n .. ")")
+        else
+            row.label:SetText(current)
+        end
     end
 end
 
@@ -474,6 +561,50 @@ local function HasNonAscii(value)
     if type(value) ~= "string" then return false end
     for index = 1, #value do
         if string.byte(value, index) > 127 then return true end
+    end
+    return false
+end
+
+---True when the objective text describes a MAP EXPLORATION / SCOUTING zone,
+---not a creature. Questie forks sometimes label these as Type="monster"
+---with an NPC id, but the objective text contains only a zone name.
+---Detection heuristics (any match is enough):
+---  - contains the word "разведать" (разведать Аубердин)
+---  - contains the word "обследовать" (обследовать пещеру)
+---  - contains the word "исследовать" (исследовать остров)
+---  - contains the word "расследовать" (расследовать дело)
+---  - starts with a known location-type word (Локация: ... or Location: ...)
+---  - ALL-CAPS location header (CAPSLOCK means Questie formatted the zone name)
+local _exploreWords
+local function isExplorationType(description, text)
+    local t = description or text
+    if type(t) ~= "string" or #t == 0 then return false end
+    if not _exploreWords then
+        _exploreWords = {
+            [Utf8Lower("разведать")] = true,
+            [Utf8Lower("обследовать")] = true,
+            [Utf8Lower("исследовать")] = true,
+            [Utf8Lower("расследовать")] = true,
+            [Utf8Lower("разведка")] = true,
+            [Utf8Lower("explore")] = true,
+            [Utf8Lower("scout")] = true,
+            [Utf8Lower("investigate")] = true,
+            [Utf8Lower("search")] = true,
+        }
+    end
+    local lower = Utf8Lower(NormalizeSpaces(t))
+    -- Word-boundary prefix match on common exploration verbs
+    for word in string.gmatch(lower, "%S+") do
+        if _exploreWords[word] then return true end
+    end
+    -- Explicit location header (Questie formats zone names like "Локация: <zone>"
+    -- or "Location: <zone>" or "<ZONE>")
+    if string.find(lower, "^локация%s*[:%-]") or string.find(lower, "^location%s*[:%-]") then
+        return true
+    end
+    -- ALL-CAPS zone name (Questie capitalizes zone-only objectives)
+    if lower == string.upper(t) and #t > 3 and not string.match(lower, "%d") then
+        return true
     end
     return false
 end
@@ -802,7 +933,15 @@ local function GatherTargets(quiet, validate)
                             .. " — имя из журнала «" .. facts.title
                             .. "», у Questie было «" .. tostring(quest.Name) .. "»")
                     end
-                    if objectiveType == "monster" and id then
+                    -- Exploration/scouting zones often come with Type="monster"
+                    -- (or item) in Questie forks but describe a MAP AREA, not a
+                    -- creature. Must be checked BEFORE the type branches below,
+                    -- otherwise a monster line with an NPC id never reaches it.
+                    if isExplorationType(objective.Description, objective.Text) then
+                        if not quiet then
+                            QTM_Debug("GatherTargets: зона разведки пропущена — " .. tostring(objective.Description or objective.Text or "?"))
+                        end
+                    elseif objectiveType == "monster" and id then
                         local npcName = GetNPCName(id)
                         local targetName = GetLocalizedTargetName(objective.Description, npcName)
                         if targetName then
@@ -956,6 +1095,98 @@ local function GatherTargets(quiet, validate)
     return finalResult
 end
 
+---Remembers a FontString's original size so a scale can be applied to it
+---later without compounding (size * scale is always computed from the base).
+local function CaptureBaseSize(fs)
+    if not fs then return end
+    local _, size = fs:GetFont()
+    fs.baseFontSize = size
+end
+
+local function ApplyFontScale(fs, scale)
+    if not fs or not fs.baseFontSize then return end
+    local path, _, flags = fs:GetFont()
+    if path then
+        fs:SetFont(path, math.max(6, math.floor(fs.baseFontSize * scale + 0.5)), flags)
+    end
+end
+
+---Scrollbar and resize grip follow the panel opacity, but never vanish
+---completely: at least 1% alpha is kept so they stay findable.
+local function ApplyAuxOpacity(alpha)
+    local a = math.max(0.01, alpha)
+    if frame and frame.track then
+        frame.track:SetBackdropColor(THEME.trackBg[1], THEME.trackBg[2], THEME.trackBg[3], a)
+        frame.track:SetBackdropBorderColor(THEME.trackBorder[1], THEME.trackBorder[2], THEME.trackBorder[3], a)
+    end
+    if slider then slider:SetAlpha(a) end
+    if frame and frame.resizeGrip then frame.resizeGrip:SetAlpha(a) end
+end
+
+---Theme colours on the main panel (background, header, accent, scrollbar).
+---The panel background alpha follows the opacity setting; buttons and rows
+---stay fully opaque, while the scrollbar and resize grip fade with it.
+local function ApplyTheme()
+    if not frame then return end
+    local t = THEME
+    local a = PanelOpacity()
+    frame:SetBackdropColor(t.frameBg[1], t.frameBg[2], t.frameBg[3], a)
+    frame:SetBackdropBorderColor(t.frameBorder[1], t.frameBorder[2], t.frameBorder[3], 1)
+    if frame.header then frame.header:SetColorTexture(t.header[1], t.header[2], t.header[3], 1) end
+    if frame.headerLine then frame.headerLine:SetColorTexture(t.accent[1], t.accent[2], t.accent[3], 1) end
+    if frame.title then frame.title:SetTextColor(t.title[1], t.title[2], t.title[3]) end
+    if frame.status then frame.status:SetTextColor(t.status[1], t.status[2], t.status[3]) end
+    if slider and slider.thumb then
+        slider.thumb:SetColorTexture(t.accent[1], t.accent[2], t.accent[3], 1)
+    end
+    if frame.settings then
+        if frame.settings.restyle then
+            frame.settings.restyle()
+        else
+            frame.settings:SetBackdropColor(t.menuBg[1], t.menuBg[2], t.menuBg[3], 1)
+            frame.settings:SetBackdropBorderColor(t.menuBorder[1], t.menuBorder[2], t.menuBorder[3], 1)
+        end
+    end
+    ApplyAuxOpacity(a)
+end
+
+---Opacity: the panel backdrop plus the scrollbar/resize grip (floored at 1%),
+---never the buttons.
+local function ApplyOpacity()
+    if not frame then return end
+    local t = THEME
+    local a = PanelOpacity()
+    frame:SetBackdropColor(t.frameBg[1], t.frameBg[2], t.frameBg[3], a)
+    ApplyAuxOpacity(a)
+end
+
+---Text scale on every row (and the status line). Row heights reflow after.
+local function ApplyTextScale()
+    local s = TextScale()
+    for _, row in ipairs(rows) do
+        ApplyFontScale(row.label, s)
+        ApplyFontScale(row.questLabel, s)
+    end
+    if frame and frame.status then ApplyFontScale(frame.status, s) end
+    if frame and frame.title then ApplyFontScale(frame.title, s) end
+    if frame and frame.settings then
+        for _, fs in ipairs(frame.settings.scalable or {}) do ApplyFontScale(fs, s) end
+    end
+    if frame then LayoutRows() end
+end
+
+---Window scale of the whole main panel. Protected in combat (the panel holds
+---secure buttons), so it is refused there and reported instead.
+local function ApplyWindowScale()
+    if not frame then return end
+    if InCombatLockdown() then
+        QTM_Debug("Масштаб окна: в бою нельзя")
+        return false
+    end
+    frame:SetScale(WindowScale())
+    return true
+end
+
 local function CreateRow(index)
     local row = CreateFrame("Button", nil, content, "SecureActionButtonTemplate,BackdropTemplate")
     row:SetSize(content:GetWidth() - 10, ROW_HEIGHT)
@@ -980,6 +1211,8 @@ local function CreateRow(index)
     row.questLabel:SetJustifyV("TOP")
     row.questLabel:SetTextColor(0.63, 0.72, 0.79)
     row.questLabel:SetWordWrap(false)
+    CaptureBaseSize(row.questLabel)
+    ApplyFontScale(row.questLabel, TextScale())
     row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 13, -22)
     row.label:SetPoint("TOPRIGHT", row, "TOPRIGHT", -10, -22)
@@ -988,6 +1221,8 @@ local function CreateRow(index)
     -- Long target names wrap to a second line instead of being clipped by the window.
     row.label:SetWordWrap(true)
     row.label:SetTextColor(0.94, 0.96, 0.98)
+    CaptureBaseSize(row.label)
+    ApplyFontScale(row.label, TextScale())
     -- Execution and rotation are split across two different events so they
     -- can never interfere: the secure OnClick fires on mouse DOWN and runs
     -- the body armed earlier (refresh-time arming is the proven write path);
@@ -1096,8 +1331,10 @@ local function Refresh(quiet)
         return
     end
     refreshPending = false
+    local gatherStart = ProfStart()
     local targets = GatherTargets(quiet)
-    QTM_Debug("Refresh: целей собрано=" .. #targets)
+    local gatherMs = ProfMs(gatherStart)
+    QTM_Debug(string.format("Refresh: целей собрано=%d (GatherTargets %.1f ms)", #targets, gatherMs))
     -- One button per quest: merge all mobs of a quest into a single group, so
     -- a quest with several creatures is one click and one macro.
     local groups, groupById = {}, {}
@@ -1118,7 +1355,7 @@ local function Refresh(quiet)
     HideRows()
     if not frame then return end
     if #targets == 0 then
-        frame.status:SetText("Нет доступных целей")
+        frame.status:SetText(QuestieTargetMarkerLocale.STATUS_NO_TARGETS)
         frame.status:Show()
         SetStatusStripOffset(true)
         content:SetHeight(1)
@@ -1146,7 +1383,7 @@ local function Refresh(quiet)
         end
 
         local row = rows[i] or CreateRow(i)
-        row.questLabel:SetText(group.quest ~= "" and group.quest or "ЦЕЛЬ ЗАДАНИЯ")
+        row.questLabel:SetText(group.quest ~= "" and group.quest or QuestieTargetMarkerLocale.TARGET_OF_QUEST)
         -- The row lists every mob merged into this quest's macro.
         local namesList = {}
         for _, target in ipairs(group.targets) do
@@ -1156,12 +1393,15 @@ local function Refresh(quiet)
         if #namesList <= 3 then
             labelText = table.concat(namesList, ", ")
         else
-            labelText = namesList[1] .. ", " .. namesList[2] .. ", " .. namesList[3] .. " и ещё " .. (#namesList - 3)
+            labelText = namesList[1] .. ", " .. namesList[2] .. ", " .. namesList[3] .. string.format(QuestieTargetMarkerLocale.ROW_MORE, #namesList - 3)
         end
-        row.label:SetText(labelText ~= "" and labelText or "Цель")
+        row.label:SetText(labelText ~= "" and labelText or QuestieTargetMarkerLocale.TARGET_LABEL)
         local color = questColors[questKey]
+        local theme = THEME
         row.accent:SetColorTexture(color[1], color[2], color[3], 1)
-        row:SetBackdropColor(0.055, 0.06, 0.075, 0.98)
+        row:SetBackdropColor(theme.rowBg[1], theme.rowBg[2], theme.rowBg[3], 1)
+        row.questLabel:SetTextColor(theme.quest[1], theme.quest[2], theme.quest[3])
+        row.label:SetTextColor(theme.label[1], theme.label[2], theme.label[3])
         row.borderR, row.borderG, row.borderB = color[1] * 0.68 + 0.18, color[2] * 0.68 + 0.18, color[3] * 0.68 + 0.18
         row:SetBackdropBorderColor(row.borderR, row.borderG, row.borderB, 1)
         row.glow:SetColorTexture(color[1] * 0.14, color[2] * 0.14, color[3] * 0.14, 0.45)
@@ -1239,6 +1479,188 @@ local function HSVtoRGB(h, s, v)
     else return v, p, q end
 end
 
+-- =============================================================================
+-- SETTINGS MENU: opened by the "S" button in the header. Rows:
+--   1. window opacity (panel background only)   2. text scale
+--   3. window scale                             4. debug log
+-- =============================================================================
+local function CreateSettingsMenu()
+    local L = QuestieTargetMarkerLocale
+    local t = THEME
+    local menu = CreateFrame("Frame", "QTMSettingsMenu", frame, "BackdropTemplate")
+    menu:SetSize(300, 248)
+    menu:SetPoint("CENTER", frame, "CENTER", 0, 0)
+    menu:SetFrameLevel(frame:GetFrameLevel() + 60)
+    menu:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
+    menu.scalable = {}
+    menu.captions = {}
+    menu.valueTexts = {}
+    menu.buttons = {}
+    menu.sliders = {}
+
+    -- Header strip + accent line, exactly like the main window.
+    menu.header = menu:CreateTexture(nil, "ARTWORK")
+    menu.header:SetPoint("TOPLEFT", menu, "TOPLEFT", 2, -2)
+    menu.header:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -2, -2)
+    menu.header:SetHeight(28)
+    menu.headerLine = menu:CreateTexture(nil, "ARTWORK")
+    menu.headerLine:SetPoint("BOTTOMLEFT", menu.header, "BOTTOMLEFT", 0, 0)
+    menu.headerLine:SetPoint("BOTTOMRIGHT", menu.header, "BOTTOMRIGHT", 0, 0)
+    menu.headerLine:SetHeight(2)
+
+    menu.title = menu:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    menu.title:SetPoint("TOPLEFT", menu, "TOPLEFT", 12, -8)
+    menu.title:SetText(L.SETTINGS_TITLE)
+    menu.scalable[#menu.scalable + 1] = menu.title
+    CaptureBaseSize(menu.title)
+
+    local close = CreateFrame("Button", nil, menu)
+    close:SetSize(20, 20)
+    close:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -6, -6)
+    close:SetFrameLevel(menu:GetFrameLevel() + 5)
+    close:EnableMouse(true)
+    close:RegisterForClicks("LeftButtonUp")
+    menu.closeLbl = close:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    menu.closeLbl:SetPoint("CENTER", 0, 1)
+    menu.closeLbl:SetText("X")
+    close:SetScript("OnEnter", function() menu.closeLbl:SetTextColor(1, 0.45, 0.3) end)
+    close:SetScript("OnLeave", function() menu.closeLbl:SetTextColor(0.65, 0.72, 0.78) end)
+    close:SetScript("OnClick", function() menu:Hide() end)
+
+    -- One caption line + room for the control underneath.
+    local function NewRow(y)
+        local row = CreateFrame("Frame", nil, menu)
+        row:SetPoint("TOPLEFT", menu, "TOPLEFT", 14, y)
+        row:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -14, y)
+        row:SetHeight(40)
+        row.label = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        menu.scalable[#menu.scalable + 1] = row.label
+        menu.captions[#menu.captions + 1] = row.label
+        CaptureBaseSize(row.label)
+        return row
+    end
+
+    local function NewSlider(row, minV, maxV, value, fmt, onChange)
+        local track = CreateFrame("Frame", nil, row, "BackdropTemplate")
+        track:SetSize(190, 8)
+        track:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 6)
+        track:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
+        track:SetBackdropColor(t.trackBg[1], t.trackBg[2], t.trackBg[3], 1)
+        track:SetBackdropBorderColor(t.trackBorder[1], t.trackBorder[2], t.trackBorder[3], 1)
+        local sl = CreateFrame("Slider", nil, track)
+        sl:SetOrientation("HORIZONTAL")
+        sl:SetPoint("TOPLEFT", track, "TOPLEFT", 0, 0)
+        sl:SetPoint("BOTTOMRIGHT", track, "BOTTOMRIGHT", 0, 0)
+        sl:SetMinMaxValues(minV, maxV)
+        sl:SetValueStep(1)
+        if sl.SetObeyStepOnDrag then sl:SetObeyStepOnDrag(true) end
+        local thumb = sl:CreateTexture(nil, "ARTWORK")
+        thumb:SetSize(10, 16)
+        thumb:SetColorTexture(t.accent[1], t.accent[2], t.accent[3], 1)
+        sl:SetThumbTexture(thumb)
+        local val = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        val:SetPoint("LEFT", track, "RIGHT", 10, 0)
+        menu.scalable[#menu.scalable + 1] = val
+        menu.valueTexts[#menu.valueTexts + 1] = val
+        menu.sliders[#menu.sliders + 1] = { track = track, thumb = thumb }
+        CaptureBaseSize(val)
+        sl.valueText, sl.fmt = val, fmt
+        sl:SetValue(value)
+        val:SetText(fmt(value))
+        sl.ready = true
+        sl:SetScript("OnValueChanged", function(self, v)
+            v = math.floor(v + 0.5)
+            self.valueText:SetText(self.fmt(v))
+            if self.ready then onChange(v, self) end
+        end)
+        return sl
+    end
+
+    -- Button styled like the panel rows (backdrop + hover accent), not the
+    -- default Blizzard button template.
+    local function NewButton(row, text, onClick)
+        local btn = CreateFlatButton(row, 190, 22, text, onClick)
+        btn:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2)
+        menu.scalable[#menu.scalable + 1] = btn.label
+        CaptureBaseSize(btn.label)
+        menu.buttons[#menu.buttons + 1] = btn
+        return btn
+    end
+
+    -- 1) Window opacity: the panel backdrop only, buttons stay opaque
+    local row1 = NewRow(-40)
+    row1.label:SetText(L.SETTINGS_OPACITY)
+    NewSlider(row1, 5, 100, math.floor(PanelOpacity() * 100 + 0.5), function(v) return v .. "%" end,
+        function(v)
+            QuestieTargetMarkerDB.opacity = v / 100
+            ApplyOpacity()
+        end)
+
+    -- 2) Text scale
+    local row2 = NewRow(-84)
+    row2.label:SetText(L.SETTINGS_TEXT_SCALE)
+    NewSlider(row2, 80, 160, math.floor(TextScale() * 100 + 0.5), function(v) return v .. "%" end,
+        function(v)
+            QuestieTargetMarkerDB.textScale = v / 100
+            ApplyTextScale()
+        end)
+
+    -- 3) Window scale (protected in combat)
+    local row3 = NewRow(-128)
+    row3.label:SetText(L.SETTINGS_WINDOW_SCALE)
+    NewSlider(row3, 80, 140, math.floor(WindowScale() * 100 + 0.5), function(v) return v .. "%" end,
+        function(v)
+            if InCombatLockdown() then
+                if DEFAULT_CHAT_FRAME then
+                    DEFAULT_CHAT_FRAME:AddMessage("|cffFFAA00QTM|r " .. L.SETTINGS_COMBAT)
+                end
+                return
+            end
+            QuestieTargetMarkerDB.windowScale = v / 100
+            ApplyWindowScale()
+        end)
+
+    -- 4) Debug log (bottom row)
+    local row4 = NewRow(-172)
+    row4.label:SetText(L.SETTINGS_DEBUG)
+    NewButton(row4, L.SETTINGS_DEBUG_OPEN, function() QTM_DebugShow() end)
+
+    -- Recolours every menu element from the fixed palette. Called once at
+    -- creation and again from ApplyTheme on appearance updates.
+    menu.restyle = function()
+        local nt = THEME
+        menu:SetBackdropColor(nt.menuBg[1], nt.menuBg[2], nt.menuBg[3], 1)
+        menu:SetBackdropBorderColor(nt.menuBorder[1], nt.menuBorder[2], nt.menuBorder[3], 1)
+        menu.header:SetColorTexture(nt.header[1], nt.header[2], nt.header[3], 1)
+        menu.headerLine:SetColorTexture(nt.accent[1], nt.accent[2], nt.accent[3], 1)
+        menu.title:SetTextColor(nt.title[1], nt.title[2], nt.title[3])
+        for _, caption in ipairs(menu.captions) do
+            caption:SetTextColor(nt.quest[1], nt.quest[2], nt.quest[3])
+        end
+        for _, vt in ipairs(menu.valueTexts) do
+            vt:SetTextColor(nt.label[1], nt.label[2], nt.label[3])
+        end
+        for _, btn in ipairs(menu.buttons) do
+            btn:SetBackdropColor(nt.rowBg[1], nt.rowBg[2], nt.rowBg[3], 1)
+            btn:SetBackdropBorderColor(nt.menuBorder[1], nt.menuBorder[2], nt.menuBorder[3], 1)
+            btn.label:SetTextColor(nt.label[1], nt.label[2], nt.label[3])
+        end
+        for _, sl in ipairs(menu.sliders) do
+            sl.track:SetBackdropColor(nt.trackBg[1], nt.trackBg[2], nt.trackBg[3], 1)
+            sl.track:SetBackdropBorderColor(nt.trackBorder[1], nt.trackBorder[2], nt.trackBorder[3], 1)
+            sl.thumb:SetColorTexture(nt.accent[1], nt.accent[2], nt.accent[3], 1)
+        end
+    end
+    menu.restyle()
+    -- Apply the saved text scale to the freshly built menu right away.
+    for _, fs in ipairs(menu.scalable) do ApplyFontScale(fs, TextScale()) end
+
+    menu:Hide()
+    frame.settings = menu
+    return menu
+end
+
 local function BuildPanel()
     -- If a partial frame exists without status, discard it and rebuild.
     if frame and not frame.status then
@@ -1304,13 +1726,15 @@ local function BuildPanel()
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", frame, "TOPLEFT", 18, -11)
-    title:SetText("QTM")
+    title:SetText(QuestieTargetMarkerLocale.TITLE)
     title:SetTextColor(0.96, 0.97, 0.98)
+    frame.title = title
+    CaptureBaseSize(title)
 
     -- Lock/unlock icon button: red padlock = locked, green padlock = unlocked.
     local lockButton = CreateFrame("Button", "QTM_LockButton", frame)
     lockButton:SetSize(16, 16)
-    lockButton:SetPoint("RIGHT", frame, "TOPRIGHT", -44, -25)
+    lockButton:SetPoint("RIGHT", frame, "TOPRIGHT", -78, -25)
     lockButton:EnableMouse(true)
     lockButton:SetFrameLevel(frame:GetFrameLevel() + 30)
     lockButton.iconLocked = lockButton:CreateTexture(nil, "OVERLAY")
@@ -1330,7 +1754,7 @@ local function BuildPanel()
 
     lockButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(locked and "Закрепить панель" or "Разблокировать панель")
+        GameTooltip:SetText(locked and QuestieTargetMarkerLocale.LOCK_TOOLTIP or QuestieTargetMarkerLocale.UNLOCK_TOOLTIP)
         GameTooltip:Show()
         self.iconLocked:SetVertexColor(1.4, 1.4, 1.4)
         self.iconUnlocked:SetVertexColor(1.4, 1.4, 1.4)
@@ -1357,6 +1781,7 @@ local function BuildPanel()
     frame.status:SetJustifyH("LEFT")
     frame.status:SetTextColor(1, 0.68, 0.32)
     frame.status:Hide()
+    CaptureBaseSize(frame.status)
 
     scrollFrame = CreateFrame("ScrollFrame", "QuestieTargetMarkerScrollFrame", frame)
     scrollFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -50)
@@ -1390,6 +1815,7 @@ local function BuildPanel()
     track:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
     track:SetBackdropColor(0.07, 0.09, 0.11, 1)
     track:SetBackdropBorderColor(0.17, 0.22, 0.27, 1)
+    frame.track = track
     slider = CreateFrame("Slider", "QuestieTargetMarkerScrollSlider", track, "BackdropTemplate")
     slider:SetHitRectInsets(-4, -4, 0, 0)
     slider:SetPoint("TOPLEFT", track, "TOPLEFT", 2, -3)
@@ -1402,6 +1828,7 @@ local function BuildPanel()
     thumb:SetColorTexture(0.95, 0.48, 0.18, 1)
     thumb:SetSize(8, 24)
     slider:SetThumbTexture(thumb)
+    slider.thumb = thumb
     slider:SetScript("OnValueChanged", function(self, value)
         if not self.userChanging then scrollFrame:SetVerticalScroll(value) end
     end)
@@ -1430,7 +1857,7 @@ local function BuildPanel()
     resizeGrip:SetScript("OnUpdate", function(self)
         if not self.resizing then return end
         local cursorX, cursorY = GetCursorPosition()
-        local scale = UIParent:GetEffectiveScale()
+        local scale = frame:GetEffectiveScale() or UIParent:GetEffectiveScale()
         local width = math.max(300, math.min(700, self.startWidth + (cursorX - self.startCursorX) / scale))
         local height = math.max(250, math.min(800, self.startHeight + (self.startCursorY - cursorY) / scale))
         frame:SetSize(width, height)
@@ -1457,9 +1884,10 @@ local function BuildPanel()
             QuestieTargetMarkerDB.height = frame:GetHeight()
         end
     end)
+    frame.resizeGrip = resizeGrip
 
     local close = CreateFrame("Button", "QTM_CloseButton", frame)
-    close:SetSize(16, 16)
+    close:SetSize(15, 15)
     close:SetPoint("RIGHT", frame, "TOPRIGHT", -10, -25)
     close:SetFrameLevel(frame:GetFrameLevel() + 30)
     close:EnableMouse(true)
@@ -1469,7 +1897,7 @@ local function BuildPanel()
     close.icon:SetTexture(TEXTURES .. "close")
     close:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("Закрыть панель")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.CLOSE_TOOLTIP)
         GameTooltip:Show()
         self.icon:SetVertexColor(1, 0.55, 0.45)
     end)
@@ -1506,7 +1934,7 @@ local function BuildPanel()
     mini:SetBackdropBorderColor(0.20, 0.26, 0.32, 1)
     local miniTitle = mini:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     miniTitle:SetPoint("CENTER", mini, "CENTER", 0, 0)
-    miniTitle:SetText("QTM")
+    miniTitle:SetText(QuestieTargetMarkerLocale.TITLE)
     -- Size the button to the text (small padding around the glyphs).
     local miniTextWidth = miniTitle:GetStringWidth()
     if not miniTextWidth or miniTextWidth <= 0 then miniTextWidth = 32 end
@@ -1561,7 +1989,7 @@ local function BuildPanel()
     end)
     mini:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("Развернуть панель QTM")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.MINI_TOOLTIP)
         GameTooltip:Show()
     end)
     mini:SetScript("OnLeave", function(self) GameTooltip:Hide() end)
@@ -1571,7 +1999,7 @@ local function BuildPanel()
     -- Minimize button (dash icon): hides the panel and shows the small restore window.
     local minimizeBtn = CreateFrame("Button", "QTM_MinimizeButton", frame)
     minimizeBtn:SetSize(16, 16)
-    minimizeBtn:SetPoint("RIGHT", frame, "TOPRIGHT", -78, -25)
+    minimizeBtn:SetPoint("RIGHT", frame, "TOPRIGHT", -44, -27)
     minimizeBtn:SetFrameLevel(frame:GetFrameLevel() + 30)
     minimizeBtn:EnableMouse(true)
     minimizeBtn:RegisterForClicks("LeftButtonUp")
@@ -1580,7 +2008,7 @@ local function BuildPanel()
     minimizeBtn.icon:SetTexture(TEXTURES .. "minus")
     minimizeBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("Свернуть в мини-панель")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.MINIMIZE_TOOLTIP)
         GameTooltip:Show()
         self.icon:SetVertexColor(1, 1, 1)
     end)
@@ -1597,6 +2025,33 @@ local function BuildPanel()
         mini:Show()
         QuestieTargetMarkerDB.windowState = "minimized"
         QTM_Debug("Окно свернуто в мини-панель (состояние сохранено)")
+    end)
+
+    -- Settings button: opens the QTM settings menu (opacity, debug,
+    -- text scale, window scale). Sits left of the header icons.
+    local settingsBtn = CreateFrame("Button", "QTM_SettingsButton", frame)
+    settingsBtn:SetSize(16, 16)
+    settingsBtn:SetPoint("RIGHT", frame, "TOPRIGHT", -112, -25)
+    settingsBtn:SetFrameLevel(frame:GetFrameLevel() + 30)
+    settingsBtn:EnableMouse(true)
+    settingsBtn:RegisterForClicks("LeftButtonUp")
+    settingsBtn.icon = settingsBtn:CreateTexture(nil, "OVERLAY")
+    settingsBtn.icon:SetAllPoints()
+    settingsBtn.icon:SetTexture(TEXTURES .. "settings")
+    settingsBtn.icon:SetVertexColor(0.85, 0.85, 0.85)
+    settingsBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.SETTINGS_TOOLTIP)
+        GameTooltip:Show()
+        self.icon:SetVertexColor(1, 1, 1)
+    end)
+    settingsBtn:SetScript("OnLeave", function(self)
+        GameTooltip:Hide()
+        self.icon:SetVertexColor(0.85, 0.85, 0.85)
+    end)
+    settingsBtn:SetScript("OnClick", function()
+        local menu = frame.settings or CreateSettingsMenu()
+        menu:SetShown(not menu:IsShown())
     end)
 
     -- Debug log button removed by request: /qtmdump opens the debug log.
@@ -1617,6 +2072,10 @@ local function BuildPanel()
     QTM_Debug("BuildPanel: панель построена, состояние=" .. windowState
         .. ", width=" .. tostring(frame:GetWidth())
         .. " height=" .. tostring(frame:GetHeight()))
+    -- Apply the saved appearance settings (opacity/text/window scale).
+    ApplyTheme()
+    ApplyTextScale()
+    ApplyWindowScale()
     -- Apply the restored panel width before rows are measured for the first time.
     LayoutRows()
     -- The first Refresh is scheduled from PLAYER_LOGIN (delayed), not here:
@@ -1660,11 +2119,11 @@ local function DumpTargets()
     local pool = modules and modules.TrackerLinePool
     local getLine = pool and pool.GetLine
 
-    chat:AddMessage("|cffFFAA00QTM|r --- raw tracker lines --- версия "
+    chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_RAW_LINES
         .. tostring(GetAddOnMetadata("QuestieTargetMarker", "Version") or "?")
-        .. " (ЛКМ — следующая цель, ПКМ — предыдущая)")
+        .. QuestieTargetMarkerLocale.DUMP_HINT)
     if type(getLine) ~= "function" then
-        chat:AddMessage("|cffFF4444QTM|r TrackerLinePool недоступен")
+        chat:AddMessage("|cffFF4444QTM|r " .. QuestieTargetMarkerLocale.DUMP_UNAVAILABLE)
     else
         local shown = 0
         for index = 1, MAX_ROWS do
@@ -1692,11 +2151,11 @@ local function DumpTargets()
                 ))
             end
         end
-        chat:AddMessage("|cffFFAA00QTM|r видимых строк: " .. shown)
+        chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_VISIBLE .. shown)
     end
 
     local targets = GatherTargets()
-    chat:AddMessage("|cffFFAA00QTM|r --- итоговые цели: " .. #targets .. " ---")
+    chat:AddMessage("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.DUMP_TARGETS .. #targets .. " ---")
     for index, target in ipairs(targets) do
         chat:AddMessage(string.format(
             "%d) q=%s id=%s type=%s origin=%s db=%s shown=%s loc=%s",
@@ -1744,9 +2203,7 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
             msg = Utf8Lower(TrimEdges(msg or ""))
             if msg == "drops" or msg == "дроп" then
                 QuestieTargetMarkerDB.extendedDroppers = not (QuestieTargetMarkerDB.extendedDroppers == true)
-                print("|cffFFAA00QTM|r Расширенные дропперы (DropDB): "
-                    .. (QuestieTargetMarkerDB.extendedDroppers == true and "ВКЛ" or "ВЫКЛ (только Sources)")
-                    .. " — пересобираю панель")
+                print("|cffFFAA00QTM|r " .. (QuestieTargetMarkerDB.extendedDroppers == true and QuestieTargetMarkerLocale.CHAT_DROPS_ON or QuestieTargetMarkerLocale.CHAT_DROPS_OFF))
                 if not InCombatLockdown() then
                     local ok, err = pcall(Refresh)
                     if not ok then QTM_Debug("ОШИБКА Refresh (drops toggle): " .. tostring(err)) end
@@ -1763,13 +2220,16 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
         end
         QTM_Debug("Команды /qtm и /qtmdump зарегистрированы")
 
+        -- Loaded message
+        local version = GetAddOnMetadata("QuestieTargetMarker", "Version") or "?.?.?"
+        print(string.format("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.CHAT_LOADED, version))
+
         -- v1 -> v2 migration: the saved-macro system is gone; delete leftover
         -- QTM-prefixed macros created by earlier versions (one-time).
         local deletedMacros = CleanupQtmMacros()
         if deletedMacros and deletedMacros > 0 then
             QTM_Debug("Миграция: удалено старых QTM-макросов: " .. deletedMacros)
-            print("|cffFFAA00QTM|r v2: удалено " .. deletedMacros
-                .. " старых QTM-макросов — сохранённые макросы больше не нужны")
+            print(string.format("|cffFFAA00QTM|r " .. QuestieTargetMarkerLocale.CHAT_MIGRATION, deletedMacros))
         end
         if deletedMacros ~= false then
             QuestieTargetMarkerDB.managedMacros = nil
