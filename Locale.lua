@@ -59,6 +59,7 @@ L["enUS"] = {
     ROW_RMB         = "Right click: previous target",
     -- Status / UI labels
     STATUS_NO_TARGETS = "No available targets",
+    ZONE_OTHER        = "Other",
     TARGET_OF_QUEST   = "TARGET OF QUEST",
     TARGET_LABEL      = "Target",
 
@@ -73,6 +74,13 @@ L["enUS"] = {
     SETTINGS_DEBUG_OPEN  = "Open debug log",
     SETTINGS_TEXT_SCALE  = "Text scale",
     SETTINGS_WINDOW_SCALE = "Window scale",
+    SETTINGS_TURNIN      = "Turn-in targets",
+    SETTINGS_TURNIN_ON   = "Enabled",
+    SETTINGS_TURNIN_OFF  = "Disabled",
+    SETTINGS_ZONEGROUP    = "Group by zone",
+    SETTINGS_ZONEGROUP_ON = "Enabled",
+    SETTINGS_ZONEGROUP_OFF = "Disabled",
+    SETTINGS_ZONETEXT     = "Zone text scale",
     SETTINGS_COMBAT      = "Not available in combat",
     SETTINGS_CLOSE       = "Close settings",
 
@@ -135,6 +143,7 @@ L["ruRU"] = {
     ROW_RMB         = "Правый клик: предыдущая цель",
     -- Status / UI labels
     STATUS_NO_TARGETS = "Нет доступных целей",
+    ZONE_OTHER        = "Другое",
     TARGET_OF_QUEST   = "ЦЕЛЬ ЗАДАНИЯ",
     TARGET_LABEL      = "Цель",
 
@@ -149,6 +158,13 @@ L["ruRU"] = {
     SETTINGS_DEBUG_OPEN  = "Открыть отладочный лог",
     SETTINGS_TEXT_SCALE  = "Масштаб текста",
     SETTINGS_WINDOW_SCALE = "Масштаб окна",
+    SETTINGS_TURNIN      = "Цели сдачи заданий",
+    SETTINGS_TURNIN_ON   = "Включено",
+    SETTINGS_TURNIN_OFF  = "Выключено",
+    SETTINGS_ZONEGROUP    = "Группировать по зонам",
+    SETTINGS_ZONEGROUP_ON = "Включено",
+    SETTINGS_ZONEGROUP_OFF = "Выключено",
+    SETTINGS_ZONETEXT     = "Масштаб текста зон",
     SETTINGS_COMBAT      = "В бою недоступно",
     SETTINGS_CLOSE       = "Закрыть настройки",
 

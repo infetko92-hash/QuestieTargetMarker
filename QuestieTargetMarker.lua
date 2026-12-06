@@ -11,6 +11,7 @@ local content
 local updateElapsed = 0
 local refreshPending = false
 local ROW_HEIGHT = 48
+local ZONE_HEADER_HEIGHT = 20
 local ROW_GAP = 6
 local MAX_ROWS = 250
 -- Row clicks cycle through ALL targets of a quest (no cap): ЛКМ шагает
@@ -18,6 +19,8 @@ local MAX_ROWS = 250
 -- больше не пишется ничего (сохранившиеся v1-макросы чистятся при входе).
 local slider
 local locked = false
+-- Forward declaration: the zone captions (defined before Refresh) toggle it.
+local Refresh
 local dragHandle
 -- Kept only to identify OUR leftovers from v1 during the one-time migration
 -- cleanup; the v2 system never writes to the macro book.
@@ -89,8 +92,31 @@ local function PanelOpacity()
     if type(a) == "number" and a >= 0.05 and a <= 1 then return a end
     return 0.98
 end
+---Hand-in targets are on unless explicitly turned off in the settings.
+local function ShowTurnIn()
+    local v = QuestieTargetMarkerDB and QuestieTargetMarkerDB.showTurnIn
+    if v == nil then return true end
+    return v == true
+end
+---Zone captions in the target list are on unless turned off in the settings.
+local function GroupByZone()
+    local v = QuestieTargetMarkerDB and QuestieTargetMarkerDB.groupByZone
+    if v == nil then return true end
+    return v == true
+end
+---Collapsed zones persist in SavedVariables (zone name -> true).
+local function IsZoneCollapsed(zone)
+    local collapsed = QuestieTargetMarkerDB and QuestieTargetMarkerDB.collapsedZones
+    return type(zone) == "string" and type(collapsed) == "table" and collapsed[zone] == true
+end
 local function TextScale()
     local s = QuestieTargetMarkerDB and QuestieTargetMarkerDB.textScale
+    if type(s) == "number" and s >= 0.5 and s <= 2 then return s end
+    return 1
+end
+---Separate scale for the zone captions (they have their own setting).
+local function ZoneTextScale()
+    local s = QuestieTargetMarkerDB and QuestieTargetMarkerDB.zoneTextScale
     if type(s) == "number" and s >= 0.5 and s <= 2 then return s end
     return 1
 end
@@ -258,10 +284,20 @@ local function QuestieModules()
 end
 
 local function GetNPCName(id)
+    if not id then return nil end
     local modules = QuestieModules()
     local db = modules and modules.QuestieDB
     local npc = db and db.GetNPC and db:GetNPC(id)
-    return npc and (npc.name or npc.Name)
+    local name = npc and (npc.name or npc.Name)
+    if type(name) == "string" and name ~= "" then return name end
+    -- QuestieDB does not know every custom NPC; the client does.
+    if C_CreatureInfo and C_CreatureInfo.GetCreatureInfo then
+        local ok, info = pcall(C_CreatureInfo.GetCreatureInfo, id)
+        if ok and info and type(info.name) == "string" and info.name ~= "" then
+            return info.name
+        end
+    end
+    return nil
 end
 
 -- Questie's tracker text ends with a localized status suffix ("Пират Южных
@@ -383,8 +419,52 @@ local function GetLocalizedTargetName(description, fallback)
     return name ~= "" and name or fallback
 end
 
+local function WordCount(text)
+    local count = 0
+    for _ in text:gmatch("%S+") do count = count + 1 end
+    return count
+end
+
+---True when every word of `name` occurs in `text` as a prefix, so Russian
+---case endings still match ("Ардином" starts with "Ардин").
+local function TextMentionsName(text, name)
+    if type(text) ~= "string" or type(name) ~= "string" then return false end
+    local lowerText, lowerName = Utf8Lower(text), Utf8Lower(name)
+    for word in lowerName:gmatch("%S+") do
+        local found = false
+        for candidate in lowerText:gmatch("%S+") do
+            candidate = string.gsub(candidate, "^[%p]+", "")
+            if #candidate >= #word and string.sub(candidate, 1, #word) == word then
+                found = true
+                break
+            end
+        end
+        if not found then return false end
+    end
+    return true
+end
+
+---Name to show and target for a creature objective. The tracker usually keeps
+---the mob name in Description, but for "find/talk" objectives it holds the
+---whole sentence ("Узнайте, что случилось с Ардином Грассманом"). /target
+---needs the real NPC name, so a sentence-like description is replaced by it.
+local function CreatureTargetName(description, npcName)
+    local name = GetLocalizedTargetName(description, npcName)
+    if not name or not npcName or name == npcName then return name end
+    if WordCount(name) > 4 or TextMentionsName(name, npcName) then
+        return npcName
+    end
+    return name
+end
+
 local function HideRows()
-    for _, row in ipairs(rows) do row:Hide() end
+    for _, row in ipairs(rows) do
+        row:Hide()
+        -- Drop the stale zone caption too: a row reused from an older, longer
+        -- list must not draw its old header at the end of the next refresh.
+        row.zoneHeaderText = nil
+        if row.zoneHeader then row.zoneHeader:Hide() end
+    end
 end
 
 ---Height of a font string once word-wrapped into availableWidth.
@@ -453,6 +533,108 @@ local function WrappedHeight(fontString, availableWidth)
     return lines * lineHeight
 end
 
+---Remembers a FontString's original size so a scale can be applied to it
+---later without compounding (size * scale is always computed from the base).
+local function CaptureBaseSize(fs)
+    if not fs then return end
+    local _, size = fs:GetFont()
+    fs.baseFontSize = size
+end
+
+local function ApplyFontScale(fs, scale)
+    if not fs or not fs.baseFontSize then return end
+    local path, _, flags = fs:GetFont()
+    if path then
+        fs:SetFont(path, math.max(6, math.floor(fs.baseFontSize * scale + 0.5)), flags)
+    end
+end
+
+---Caption above the first row of a zone when grouping is enabled. Clicking it
+---collapses/expands the zone (state persisted in SavedVariables).
+local function CreateZoneHeader()
+    local header = CreateFrame("Button", nil, content)
+    header:SetHeight(ZONE_HEADER_HEIGHT)
+    header:EnableMouse(true)
+    header.text = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    header.text:SetPoint("TOPLEFT", header, "TOPLEFT", 13, 0)
+    header.text:SetPoint("TOPRIGHT", header, "TOPRIGHT", -10, 0)
+    header.text:SetJustifyH("LEFT")
+    header.text:SetTextColor(0.95, 0.60, 0.25)
+    CaptureBaseSize(header.text)
+    header.line = header:CreateTexture(nil, "ARTWORK")
+    header.line:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 13, 0)
+    header.line:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", -10, 0)
+    header.line:SetHeight(1)
+    header.line:SetColorTexture(0.25, 0.32, 0.40, 1)
+    header:SetScript("OnEnter", function(self)
+        self.text:SetTextColor(1, 0.75, 0.4)
+    end)
+    header:SetScript("OnLeave", function(self)
+        self.text:SetTextColor(0.95, 0.60, 0.25)
+    end)
+    header:SetScript("OnClick", function(self)
+        local zone = self.zoneName
+        if not zone or InCombatLockdown() then return end
+        local collapsed = QuestieTargetMarkerDB.collapsedZones
+        if type(collapsed) ~= "table" then
+            collapsed = {}
+            QuestieTargetMarkerDB.collapsedZones = collapsed
+        end
+        if collapsed[zone] then
+            collapsed[zone] = nil
+        else
+            collapsed[zone] = true
+        end
+        Refresh(true)
+    end)
+    return header
+end
+
+---Zone name of a quest, from QuestieDB's zoneOrSort (AreaTable id). Falls
+---back to the localized "Other" bucket when the zone cannot be resolved.
+local function QuestZoneName(questId)
+    local modules = QuestieModules()
+    local db = modules and modules.QuestieDB
+    local quest
+    if db and db.GetQuest then
+        local ok, value = pcall(db.GetQuest, questId)
+        if ok then quest = value end
+    end
+    local zoneOrSort = quest and quest.zoneOrSort
+    if type(zoneOrSort) == "number" and zoneOrSort > 0 then
+        local trackerUtils = modules and modules.TrackerUtils
+        if trackerUtils and trackerUtils.GetZoneNameByID then
+            local ok, name = pcall(trackerUtils.GetZoneNameByID, trackerUtils, zoneOrSort)
+            if ok and type(name) == "string" and name ~= "" then return name end
+        end
+        if C_Map and C_Map.GetAreaInfo then
+            local ok, name = pcall(C_Map.GetAreaInfo, zoneOrSort)
+            if ok and type(name) == "string" and name ~= "" then return name end
+        end
+    end
+    return QuestieTargetMarkerLocale.ZONE_OTHER or "?"
+end
+
+---Stable zone sort: zones keep the order of their first appearance, quests
+---keep their order inside a zone.
+local function SortGroupsByZone(groups)
+    local rank, zoneCount = {}, 0
+    for index, group in ipairs(groups) do
+        group.sortIndex = index
+        local zone = QuestZoneName(group.questId)
+        group.zoneName = zone
+        if not rank[zone] then
+            zoneCount = zoneCount + 1
+            rank[zone] = zoneCount
+        end
+    end
+    table.sort(groups, function(a, b)
+        local ra, rb = rank[a.zoneName], rank[b.zoneName]
+        if ra ~= rb then return ra < rb end
+        return (a.sortIndex or 0) < (b.sortIndex or 0)
+    end)
+end
+
 ---Reflow every visible row for the current content width and recompute the scroll range.
 ---Called after building the panel, after Refresh, and during a resize.
 local function LayoutRows()
@@ -466,8 +648,29 @@ local function LayoutRows()
 
     local rowTop = 0
     for _, row in ipairs(rows) do
+        local rowWidth = math.max(160, contentWidth - 10)
+        -- Zone captions also draw for hidden rows: a collapsed zone keeps its
+        -- caption while all of its quest rows are hidden.
+        if row.zoneHeaderText then
+            local header = row.zoneHeader
+            if not header then
+                header = CreateZoneHeader()
+                row.zoneHeader = header
+            end
+            header.zoneName = row.zoneHeaderText
+            ApplyFontScale(header.text, ZoneTextScale())
+            header.text:SetText((IsZoneCollapsed(row.zoneHeaderText) and "+ " or "- ") .. row.zoneHeaderText)
+            header:SetWidth(rowWidth)
+            header:ClearAllPoints()
+            header:SetPoint("TOP", content, "TOP", 0, -rowTop)
+            header:Show()
+            local headerHeight = math.max(ZONE_HEADER_HEIGHT, (header.text:GetLineHeight() or 12) + 6)
+            header:SetHeight(headerHeight)
+            rowTop = rowTop + headerHeight
+        elseif row.zoneHeader then
+            row.zoneHeader:Hide()
+        end
         if row:IsShown() then
-            local rowWidth = math.max(160, contentWidth - 10)
             row:SetWidth(rowWidth)
             row.questLabel:SetWidth(rowWidth - 28)
             row.label:SetWidth(rowWidth - 28)
@@ -859,6 +1062,67 @@ local function ValidateLine(questId, objectiveType, description, quiet)
     return true, nil
 end
 
+---A quest is ready to hand in when its objectives are complete. The quest
+---log info carries the flag; ReadyForTurnIn / IsQuestComplete are fallbacks
+---for clients that do not expose it.
+local function QuestReadyForTurnIn(questId, info)
+    if info and info.isComplete ~= nil then return info.isComplete == true end
+    if C_QuestLog and C_QuestLog.ReadyForTurnIn then
+        local ok, ready = pcall(C_QuestLog.ReadyForTurnIn, questId)
+        if ok and ready ~= nil then return ready == true end
+    end
+    if IsQuestComplete then
+        local ok, complete = pcall(IsQuestComplete, questId)
+        if ok and complete ~= nil then return complete == true end
+    end
+    return false
+end
+
+---Walks the player's quest log entries (headers skipped).
+local function ForEachLoggedQuest(callback)
+    if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries) then return end
+    local count = C_QuestLog.GetNumQuestLogEntries()
+    for index = 1, count do
+        local info
+        if C_QuestLog.GetInfo then
+            local ok, value = pcall(C_QuestLog.GetInfo, index)
+            if ok then info = value end
+        end
+        if info and not info.isHeader and info.questID then
+            callback(info.questID, info)
+        end
+    end
+end
+
+---Turn-in targets: for every completed quest, the NPC(s) that finish it.
+---QuestieDB knows the finishers; the rows reuse the normal target machinery,
+---so a click targets the NPC and marks it like any other target.
+local function AddTurnInTargets(result, seen)
+    if not ShowTurnIn() then return end
+    local modules = QuestieModules()
+    local db = modules and modules.QuestieDB
+    if not db or not db.GetQuest then return end
+    ForEachLoggedQuest(function(questId, info)
+        if not QuestReadyForTurnIn(questId, info) then return end
+        local ok, quest = pcall(db.GetQuest, questId)
+        if not ok or type(quest) ~= "table" then return end
+        local finisher = quest.Finisher
+        local npcIds = finisher and finisher.NPC
+        if type(npcIds) ~= "table" and type(quest.finishedBy) == "table" then
+            npcIds = quest.finishedBy[1]
+        end
+        if type(npcIds) ~= "table" then return end
+        local facts = GetLogFacts(questId)
+        local questName = (facts and facts.title) or quest.name or ("Quest " .. tostring(questId))
+        for _, npcId in ipairs(npcIds) do
+            local npcName = GetNPCName(npcId)
+            if npcName then
+                AddTarget(result, seen, npcName, questName, questId, "monster", npcId, true, "сдача")
+            end
+        end
+    end)
+end
+
 local function GatherTargets(quiet, validate)
     validate = validate ~= false
     local result, seen = {}, {}
@@ -943,7 +1207,7 @@ local function GatherTargets(quiet, validate)
                         end
                     elseif objectiveType == "monster" and id then
                         local npcName = GetNPCName(id)
-                        local targetName = GetLocalizedTargetName(objective.Description, npcName)
+                        local targetName = CreatureTargetName(objective.Description, npcName)
                         if targetName then
                             localizedByNpcId[id] = targetName
                             if npcName then localizedByDbName[string.lower(npcName)] = targetName end
@@ -978,6 +1242,8 @@ local function GatherTargets(quiet, validate)
             end
         end
     end
+
+    AddTurnInTargets(result, seen)
 
     if completedCount > 0 and not quiet then
         QTM_Debug("GatherTargets: выполненных объективов пропущено=" .. completedCount)
@@ -1093,22 +1359,6 @@ local function GatherTargets(quiet, validate)
         return GatherTargets(quiet, false)
     end
     return finalResult
-end
-
----Remembers a FontString's original size so a scale can be applied to it
----later without compounding (size * scale is always computed from the base).
-local function CaptureBaseSize(fs)
-    if not fs then return end
-    local _, size = fs:GetFont()
-    fs.baseFontSize = size
-end
-
-local function ApplyFontScale(fs, scale)
-    if not fs or not fs.baseFontSize then return end
-    local path, _, flags = fs:GetFont()
-    if path then
-        fs:SetFont(path, math.max(6, math.floor(fs.baseFontSize * scale + 0.5)), flags)
-    end
 end
 
 ---Scrollbar follows the panel opacity, but never vanishes completely:
@@ -1303,7 +1553,7 @@ local function SetStatusStripOffset(active)
     scrollFrame:UpdateScrollChildRect()
 end
 
-local function Refresh(quiet)
+Refresh = function(quiet)
     if not quiet then
         QTM_DebugSection("Refresh")
     end
@@ -1351,6 +1601,8 @@ local function Refresh(quiet)
             group.targets[#group.targets + 1] = target
         end
     end
+    local groupByZone = GroupByZone()
+    if groupByZone then SortGroupsByZone(groups) end
     HideRows()
     if not frame then return end
     if #targets == 0 then
@@ -1371,6 +1623,8 @@ local function Refresh(quiet)
 
     local questColors = {}
     local colorIndex = 0
+    local lastZoneShown
+    local displayIndex = 0
     for i = 1, math.min(#groups, MAX_ROWS) do
         local group = groups[i]
         local questKey = tostring(group.questId or "")
@@ -1381,7 +1635,21 @@ local function Refresh(quiet)
             questColors[questKey] = {r, g, b}
         end
 
-        local row = rows[i] or CreateRow(i)
+        displayIndex = displayIndex + 1
+        local row = rows[displayIndex] or CreateRow(displayIndex)
+        if groupByZone then
+            if group.zoneName and group.zoneName ~= lastZoneShown then
+                row.zoneHeaderText = group.zoneName
+                lastZoneShown = group.zoneName
+            else
+                row.zoneHeaderText = nil
+            end
+        else
+            row.zoneHeaderText = nil
+        end
+        -- Collapsed zones keep only their caption (LayoutRows draws it even
+        -- for hidden rows); their quest rows stay hidden.
+        local collapsedRow = groupByZone and IsZoneCollapsed(group.zoneName)
         row.questLabel:SetText(group.quest ~= "" and group.quest or QuestieTargetMarkerLocale.TARGET_OF_QUEST)
         -- The row lists every mob merged into this quest's macro.
         local namesList = {}
@@ -1449,7 +1717,7 @@ local function Refresh(quiet)
             row:EnableMouse(false)
             row:SetAlpha(0.45)
         end
-        row:Show()
+        row:SetShown(not collapsedRow)
     end
     if not quiet then
         QTM_Debug("Refresh: квестов=" .. #groups)
@@ -1481,15 +1749,22 @@ end
 -- =============================================================================
 -- SETTINGS MENU: opened by the "S" button in the header. Rows:
 --   1. window opacity (panel background only)   2. text scale
---   3. window scale                             4. debug log
+--   3. window scale   4. turn-in targets toggle
+--   5. group by zone toggle  6. zone text scale  7. debug log
 -- =============================================================================
 local function CreateSettingsMenu()
     local L = QuestieTargetMarkerLocale
     local t = THEME
     local menu = CreateFrame("Frame", "QTMSettingsMenu", frame, "BackdropTemplate")
-    menu:SetSize(300, 248)
+    menu:SetSize(300, 380)
     menu:SetPoint("CENTER", frame, "CENTER", 0, 0)
     menu:SetFrameLevel(frame:GetFrameLevel() + 60)
+    menu:SetMovable(true)
+    menu:SetClampedToScreen(true)
+    menu:EnableMouse(true)
+    menu:RegisterForDrag("LeftButton")
+    menu:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    menu:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
     menu:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
     menu.scalable = {}
     menu.captions = {}
@@ -1620,10 +1895,47 @@ local function CreateSettingsMenu()
             ApplyWindowScale()
         end)
 
-    -- 4) Debug log (bottom row)
+    -- 4) Turn-in targets toggle
     local row4 = NewRow(-172)
-    row4.label:SetText(L.SETTINGS_DEBUG)
-    NewButton(row4, L.SETTINGS_DEBUG_OPEN, function() QTM_DebugShow() end)
+    row4.label:SetText(L.SETTINGS_TURNIN)
+    local turnInBtn
+    local function UpdateTurnInBtn()
+        turnInBtn.label:SetText(ShowTurnIn() and L.SETTINGS_TURNIN_ON or L.SETTINGS_TURNIN_OFF)
+    end
+    turnInBtn = NewButton(row4, "", function()
+        QuestieTargetMarkerDB.showTurnIn = not ShowTurnIn()
+        UpdateTurnInBtn()
+        if not InCombatLockdown() then Refresh(true) end
+    end)
+    UpdateTurnInBtn()
+
+    -- 5) Group by zone toggle
+    local row5 = NewRow(-216)
+    row5.label:SetText(L.SETTINGS_ZONEGROUP)
+    local zoneBtn
+    local function UpdateZoneBtn()
+        zoneBtn.label:SetText(GroupByZone() and L.SETTINGS_ZONEGROUP_ON or L.SETTINGS_ZONEGROUP_OFF)
+    end
+    zoneBtn = NewButton(row5, "", function()
+        QuestieTargetMarkerDB.groupByZone = not GroupByZone()
+        UpdateZoneBtn()
+        if not InCombatLockdown() then Refresh(true) end
+    end)
+    UpdateZoneBtn()
+
+    -- 6) Zone caption text scale (independent from the rows' text scale)
+    local row6 = NewRow(-260)
+    row6.label:SetText(L.SETTINGS_ZONETEXT)
+    NewSlider(row6, 80, 160, math.floor(ZoneTextScale() * 100 + 0.5), function(v) return v .. "%" end,
+        function(v)
+            QuestieTargetMarkerDB.zoneTextScale = v / 100
+            LayoutRows()
+        end)
+
+    -- 7) Debug log (bottom row)
+    local row7 = NewRow(-304)
+    row7.label:SetText(L.SETTINGS_DEBUG)
+    NewButton(row7, L.SETTINGS_DEBUG_OPEN, function() QTM_DebugShow() end)
 
     -- Recolours every menu element from the fixed palette. Called once at
     -- creation and again from ApplyTheme on appearance updates.
@@ -1654,6 +1966,41 @@ local function CreateSettingsMenu()
     menu.restyle()
     -- Apply the saved text scale to the freshly built menu right away.
     for _, fs in ipairs(menu.scalable) do ApplyFontScale(fs, TextScale()) end
+
+    ---Place the menu beside the main panel instead of over it: left when
+    ---there is room, right otherwise (and vice versa when only one side
+    ---fits). It shares the panel's scale, so all comparisons use its units.
+    menu.reposition = function()
+        if not frame then return end
+        local gap = 8
+        local menuWidth, menuHeight = menu:GetWidth(), menu:GetHeight()
+        local frameLeft, frameRight, frameTop = frame:GetLeft(), frame:GetRight(), frame:GetTop()
+        if not frameLeft or not frameRight then return end
+        local uiWidth = UIParent:GetWidth()
+        local frameScale, uiScale = frame:GetEffectiveScale(), UIParent:GetEffectiveScale()
+        if frameScale and frameScale > 0 and uiScale then
+            uiWidth = uiWidth * uiScale / frameScale
+        end
+        local roomLeft = frameLeft >= menuWidth + gap
+        local roomRight = (uiWidth - frameRight) >= menuWidth + gap
+        local placeLeft
+        if roomLeft then
+            placeLeft = true
+        elseif roomRight then
+            placeLeft = false
+        else
+            placeLeft = frameLeft >= (uiWidth - frameRight)
+        end
+        local x = placeLeft and -gap or gap
+        menu:ClearAllPoints()
+        if frameTop and frameTop < menuHeight + 8 then
+            menu:SetPoint(placeLeft and "BOTTOMRIGHT" or "BOTTOMLEFT",
+                frame, placeLeft and "BOTTOMLEFT" or "BOTTOMRIGHT", x, 0)
+        else
+            menu:SetPoint(placeLeft and "TOPRIGHT" or "TOPLEFT",
+                frame, placeLeft and "TOPLEFT" or "TOPRIGHT", x, 0)
+        end
+    end
 
     menu:Hide()
     frame.settings = menu
@@ -2054,7 +2401,12 @@ local function BuildPanel()
     end)
     settingsBtn:SetScript("OnClick", function()
         local menu = frame.settings or CreateSettingsMenu()
-        menu:SetShown(not menu:IsShown())
+        if menu:IsShown() then
+            menu:Hide()
+        else
+            if menu.reposition then menu.reposition() end
+            menu:Show()
+        end
     end)
 
     -- Debug log button removed by request: /qtmdump opens the debug log.
