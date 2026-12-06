@@ -27,7 +27,7 @@
 ```bash
 # 1. Скачайте архив со страницы Releases
 # 2. Распакуйте папку QuestieTargetMarker в:
-#    Interface\AddOns  (рядом с папкой Questie)
+#    Interface\AddOns
 # 3. Перезайдите в игру или напишите /reload
 ```
 
