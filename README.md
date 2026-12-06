@@ -4,6 +4,8 @@
 
 ![QTM в действии](docs/screenshot.png)
 
+![Настройки QTM](docs/settings.png)
+
 ---
 
 ## ✨ Что умеет
