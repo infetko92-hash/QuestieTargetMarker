@@ -24,6 +24,7 @@ L["enUS"] = {
     CLOSE_TOOLTIP   = "Close panel",
     MINIMIZE_TOOLTIP = "Minimize to mini-panel",
     MINI_TOOLTIP    = "Expand QTM panel",
+    LIST_TOGGLE_TOOLTIP = "Show finished (turn-in) targets",
     DEBUG_TOOLTIP   = "Debug log",
 
     -- Статусные сообщения (чат)
@@ -59,6 +60,7 @@ L["enUS"] = {
     ROW_RMB         = "Right click: previous target",
     -- Status / UI labels
     STATUS_NO_TARGETS = "No available targets",
+    STATUS_NO_TURNIN  = "No quests ready to hand in",
     ZONE_OTHER        = "Other",
     TARGET_OF_QUEST   = "TARGET OF QUEST",
     TARGET_LABEL      = "Target",
@@ -105,6 +107,7 @@ L["ruRU"] = {
     CLOSE_TOOLTIP   = "Закрыть панель",
     MINIMIZE_TOOLTIP = "Свернуть в мини-панель",
     MINI_TOOLTIP    = "Развернуть панель QTM",
+    LIST_TOGGLE_TOOLTIP = "Показать задания для сдачи",
     DEBUG_TOOLTIP   = "Отладочный лог",
 
     -- Статусные сообщения (чат)
@@ -140,6 +143,7 @@ L["ruRU"] = {
     ROW_RMB         = "Правый клик: предыдущая цель",
     -- Status / UI labels
     STATUS_NO_TARGETS = "Нет доступных целей",
+    STATUS_NO_TURNIN  = "Нет заданий для сдачи",
     ZONE_OTHER        = "Другое",
     TARGET_OF_QUEST   = "ЦЕЛЬ ЗАДАНИЯ",
     TARGET_LABEL      = "Цель",

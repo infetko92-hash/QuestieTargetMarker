@@ -12,6 +12,8 @@ local updateElapsed = 0
 local refreshPending = false
 -- True while the mini window is shown only because combat auto-hide did it.
 local combatMiniShown = false
+-- Test toggle: false = active targets, true = finished (turn-in) targets.
+local showFinishedList = false
 local ROW_HEIGHT = 48
 local ZONE_HEADER_HEIGHT = 20
 local ROW_GAP = 6
@@ -1466,6 +1468,12 @@ local function ApplyWindowScale()
     return true
 end
 
+---The settings menu lives under UIParent (so panel scaling never distorts
+---it); hide it explicitly whenever the main panel is hidden.
+local function HideSettingsMenu()
+    if frame and frame.settings then frame.settings:Hide() end
+end
+
 ---Registers the secure combat-visibility driver. The driver runs a restricted
 ---snippet, so the panel can be hidden in combat without tainting (a plain
 ---Hide() on a frame holding secure buttons is blocked there). Protected calls
@@ -1637,9 +1645,17 @@ Refresh = function(quiet)
     end
     refreshPending = false
     local gatherStart = ProfStart()
-    local targets = GatherTargets(quiet)
+    local gathered = GatherTargets(quiet)
     local gatherMs = ProfMs(gatherStart)
-    QTM_Debug(string.format("Refresh: целей собрано=%d (GatherTargets %.1f ms)", #targets, gatherMs))
+    -- Two lists switched by the header checkbox: active targets and finished
+    -- (turn-in) targets. AddTurnInTargets tags hand-in targets with origin.
+    local targets = {}
+    for _, target in ipairs(gathered) do
+        if (target.origin == "сдача") == showFinishedList then
+            targets[#targets + 1] = target
+        end
+    end
+    QTM_Debug(string.format("Refresh: целей собрано=%d, показано=%d (GatherTargets %.1f ms)", #gathered, #targets, gatherMs))
     -- One button per quest: merge all mobs of a quest into a single group, so
     -- a quest with several creatures is one click and one macro.
     local groups, groupById = {}, {}
@@ -1662,7 +1678,7 @@ Refresh = function(quiet)
     HideRows()
     if not frame then return end
     if #targets == 0 then
-        frame.status:SetText(QuestieTargetMarkerLocale.STATUS_NO_TARGETS)
+        frame.status:SetText(showFinishedList and QuestieTargetMarkerLocale.STATUS_NO_TURNIN or QuestieTargetMarkerLocale.STATUS_NO_TARGETS)
         frame.status:Show()
         SetStatusStripOffset(true)
         content:SetHeight(1)
@@ -1812,10 +1828,10 @@ end
 local function CreateSettingsMenu()
     local L = QuestieTargetMarkerLocale
     local t = THEME
-    local menu = CreateFrame("Frame", "QTMSettingsMenu", frame, "BackdropTemplate")
+    local menu = CreateFrame("Frame", "QTMSettingsMenu", UIParent, "BackdropTemplate")
     menu:SetSize(300, 382)
     menu:SetPoint("CENTER", frame, "CENTER", 0, 0)
-    menu:SetFrameLevel(frame:GetFrameLevel() + 60)
+    menu:SetFrameStrata("DIALOG")
     menu:SetMovable(true)
     menu:SetClampedToScreen(true)
     menu:EnableMouse(true)
@@ -2001,6 +2017,14 @@ local function CreateSettingsMenu()
     row5.label:SetText(L.SETTINGS_TURNIN)
     NewCheckbox(row5, ShowTurnIn(), function(checked)
         QuestieTargetMarkerDB.showTurnIn = checked
+        -- The list switch in the header only makes sense with turn-in targets.
+        if frame and frame.listToggle then
+            if not checked and showFinishedList then
+                showFinishedList = false
+                frame.listToggle.mark:SetShown(false)
+            end
+            frame.listToggle:SetShown(checked)
+        end
         if not InCombatLockdown() then Refresh(true) end
     end)
 
@@ -2060,18 +2084,22 @@ local function CreateSettingsMenu()
 
     ---Place the menu beside the main panel instead of over it: left when
     ---there is room, right otherwise (and vice versa when only one side
-    ---fits). It shares the panel's scale, so all comparisons use its units.
+    ---fits). The menu is anchored to UIParent with absolute coordinates, so
+    ---resizing/scaling the panel (window scale slider) never moves it.
     menu.reposition = function()
         if not frame then return end
         local gap = 8
         local menuWidth, menuHeight = menu:GetWidth(), menu:GetHeight()
         local frameLeft, frameRight, frameTop = frame:GetLeft(), frame:GetRight(), frame:GetTop()
         if not frameLeft or not frameRight then return end
-        local uiWidth = UIParent:GetWidth()
         local frameScale, uiScale = frame:GetEffectiveScale(), UIParent:GetEffectiveScale()
-        if frameScale and frameScale > 0 and uiScale then
-            uiWidth = uiWidth * uiScale / frameScale
+        local scale = 1
+        if frameScale and frameScale > 0 and uiScale and uiScale > 0 then
+            scale = frameScale / uiScale
         end
+        local uiWidth, uiHeight = UIParent:GetWidth(), UIParent:GetHeight()
+        frameLeft, frameRight = frameLeft * scale, frameRight * scale
+        if frameTop then frameTop = frameTop * scale end
         local roomLeft = frameLeft >= menuWidth + gap
         local roomRight = (uiWidth - frameRight) >= menuWidth + gap
         local placeLeft
@@ -2082,15 +2110,17 @@ local function CreateSettingsMenu()
         else
             placeLeft = frameLeft >= (uiWidth - frameRight)
         end
-        local x = placeLeft and -gap or gap
-        menu:ClearAllPoints()
-        if frameTop and frameTop < menuHeight + 8 then
-            menu:SetPoint(placeLeft and "BOTTOMRIGHT" or "BOTTOMLEFT",
-                frame, placeLeft and "BOTTOMLEFT" or "BOTTOMRIGHT", x, 0)
+        local x
+        if placeLeft then
+            x = frameLeft - gap - menuWidth
         else
-            menu:SetPoint(placeLeft and "TOPRIGHT" or "TOPLEFT",
-                frame, placeLeft and "TOPLEFT" or "TOPRIGHT", x, 0)
+            x = frameRight + gap
         end
+        x = math.max(4, math.min(uiWidth - menuWidth - 4, x))
+        local y = (frameTop or uiHeight) - menuHeight
+        y = math.max(4, math.min(uiHeight - menuHeight - 4, y))
+        menu:ClearAllPoints()
+        menu:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x, y)
     end
 
     menu:Hide()
@@ -2365,6 +2395,7 @@ local function BuildPanel()
         frame:Hide()
         QuestieTargetMarkerDB.windowState = "hidden"
         SyncCombatAutoHide()
+        HideSettingsMenu()
         QTM_Debug("Окно закрыто (состояние сохранено)")
     end)
 
@@ -2479,6 +2510,7 @@ local function BuildPanel()
         mini:Show()
         QuestieTargetMarkerDB.windowState = "minimized"
         SyncCombatAutoHide()
+        HideSettingsMenu()
         QTM_Debug("Окно свернуто в мини-панель (состояние сохранено)")
     end)
 
@@ -2512,6 +2544,42 @@ local function BuildPanel()
             if menu.reposition then menu.reposition() end
             menu:Show()
         end
+    end)
+
+    -- Test toggle: switches the list between active targets and finished
+    -- (turn-in) targets. Session-only (resets on /reload).
+    local listToggle = CreateFrame("Button", "QTM_ListToggle", frame, "BackdropTemplate")
+    listToggle:SetSize(16, 16)
+    listToggle:SetPoint("RIGHT", frame, "TOPRIGHT", -150, -25)
+    listToggle:SetFrameLevel(frame:GetFrameLevel() + 30)
+    listToggle:EnableMouse(true)
+    listToggle:RegisterForClicks("LeftButtonUp")
+    listToggle:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
+    listToggle:SetBackdropColor(THEME.rowBg[1], THEME.rowBg[2], THEME.rowBg[3], 1)
+    listToggle:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
+    listToggle.mark = listToggle:CreateTexture(nil, "ARTWORK")
+    listToggle.mark:SetAllPoints()
+    listToggle.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+    listToggle.mark:SetVertexColor(THEME.accent[1], THEME.accent[2], THEME.accent[3], 1)
+    listToggle.mark:SetShown(showFinishedList)
+    -- Meaningless without turn-in targets, so it follows that setting.
+    listToggle:SetShown(ShowTurnIn())
+    frame.listToggle = listToggle
+    listToggle:SetScript("OnEnter", function(self)
+        self:SetBackdropBorderColor(1, 0.68, 0.22, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(QuestieTargetMarkerLocale.LIST_TOGGLE_TOOLTIP)
+        GameTooltip:Show()
+    end)
+    listToggle:SetScript("OnLeave", function(self)
+        self:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
+        GameTooltip:Hide()
+    end)
+    listToggle:SetScript("OnClick", function(self)
+        if InCombatLockdown() then return end
+        showFinishedList = not showFinishedList
+        self.mark:SetShown(showFinishedList)
+        Refresh(true)
     end)
 
     -- Debug log button removed by request: /qtmdump opens the debug log.
@@ -2556,6 +2624,7 @@ local function TogglePanel()
         frame.miniPanel:Hide()
         QuestieTargetMarkerDB.windowState = "hidden"
         SyncCombatAutoHide()
+        HideSettingsMenu()
         QTM_Debug("/qtm: панель скрыта (состояние сохранено)")
     elseif frame.miniPanel and frame.miniPanel:IsShown() then
         -- Minimized before: /qtm restores the full panel.
@@ -2783,7 +2852,9 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
     end
     if event == "PLAYER_REGEN_DISABLED" then
         -- The secure driver hides the protected panel; the mini window is a
-        -- normal frame, so it can be shown from here even in combat.
+        -- normal frame, so it can be shown from here even in combat. The
+        -- settings menu is no longer a child of the panel, so hide it too.
+        HideSettingsMenu()
         if AutoHideInCombat() and frame and frame.miniPanel
             and (QuestieTargetMarkerDB.windowState or "normal") == "normal" then
             frame.miniPanel:Show()
