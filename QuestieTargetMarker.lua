@@ -315,21 +315,90 @@ local function QuestieModules()
     return loader and loader._modules
 end
 
+local function HasNonAscii(value)
+    if type(value) ~= "string" then return false end
+    for index = 1, #value do
+        if string.byte(value, index) > 127 then return true end
+    end
+    return false
+end
+
+---Exact creature name from the client itself: this is the spelling /target
+---matches. Forever exposes the modern C_CreatureInfo API; older clients had
+---a plain GetCreatureName global. Creature names never change, so cache them.
+local creatureNameCache = {}
+local function GetClientCreatureName(id)
+    if not id then return nil end
+    local cached = creatureNameCache[id]
+    if cached ~= nil then return cached or nil end
+    local name
+    if C_CreatureInfo and C_CreatureInfo.GetCreatureInfo then
+        local ok, info = pcall(C_CreatureInfo.GetCreatureInfo, id)
+        if ok and type(info) == "table"
+            and type(info.name) == "string" and info.name ~= "" then
+            name = info.name
+        end
+    end
+    if not name and type(GetCreatureName) == "function" then
+        local ok, value = pcall(GetCreatureName, id)
+        if ok and type(value) == "string" and value ~= "" then name = value end
+    end
+    creatureNameCache[id] = name or false
+    return name
+end
+
 local function GetNPCName(id)
     if not id then return nil end
     local modules = QuestieModules()
     local db = modules and modules.QuestieDB
     local npc = db and db.GetNPC and db:GetNPC(id)
-    local name = npc and (npc.name or npc.Name)
-    if type(name) == "string" and name ~= "" then return name end
-    -- QuestieDB does not know every custom NPC; the client does.
-    if C_CreatureInfo and C_CreatureInfo.GetCreatureInfo then
-        local ok, info = pcall(C_CreatureInfo.GetCreatureInfo, id)
-        if ok and info and type(info.name) == "string" and info.name ~= "" then
-            return info.name
+    local dbName = npc and (npc.name or npc.Name)
+    if type(dbName) ~= "string" or dbName == "" then dbName = nil end
+    local clientName = GetClientCreatureName(id)
+    -- The client's own spelling is what /target matches, so it wins over the
+    -- database; an English-only DB name must never beat a localized one.
+    if clientName and (not dbName or HasNonAscii(clientName) or not HasNonAscii(dbName)) then
+        return clientName
+    end
+    return dbName
+end
+
+---NPC id from a unit GUID. Forever uses string GUIDs
+---("Creature-0-...-<npcId>-<spawn>"); old hex GUIDs carry the entry in the
+---six hex digits after the 0xF130 type marker.
+local function CreatureIdFromGUID(guid)
+    if type(guid) ~= "string" or guid == "" then return nil end
+    local id = guid:match("^Creature%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)")
+    if id then return tonumber(id) end
+    id = guid:match("^0x[Ff]130(%x%x%x%x%x%x)")
+    if id then return tonumber(id, 16) end
+    return nil
+end
+
+---Map npcId -> exact unit name for creatures with a visible nameplate.
+---The tracker often shows a generic male wording ("Вор Синдиката") while
+---the spawned creature is female ("Воровка из Синдиката"); /target needs
+---the name the client actually displays, and the GUID gives us the id.
+local function NearbyCreatureNames()
+    local names = {}
+    if not (C_NamePlate and C_NamePlate.GetNamePlates) then return names end
+    local ok, plates = pcall(C_NamePlate.GetNamePlates)
+    if not ok or type(plates) ~= "table" then return names end
+    for _, plate in ipairs(plates) do
+        local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
+        if unit and UnitExists(unit) then
+            local okGuid, guid = pcall(UnitGUID, unit)
+            local npcId = okGuid and CreatureIdFromGUID(guid) or nil
+            if npcId then
+                local okName, name = pcall(UnitName, unit)
+                if okName and type(name) == "string" and name ~= ""
+                    and not (issecret and issecret(name)) then
+                    names[npcId] = name
+                end
+            end
         end
     end
-    return nil
+    return names
 end
 
 -- Questie's tracker text ends with a localized status suffix ("Пират Южных
@@ -457,21 +526,109 @@ local function WordCount(text)
     return count
 end
 
----True when every word of `name` occurs in `text` as a prefix, so Russian
----case endings still match ("Ардином" starts with "Ардин").
+-- Short connector words ("из", "of") never identify a creature on their own.
+local NAME_STOP_WORDS = {
+    ["из"] = true, ["в"] = true, ["во"] = true, ["на"] = true, ["и"] = true,
+    ["с"] = true, ["со"] = true, ["по"] = true, ["к"] = true, ["о"] = true,
+    ["об"] = true, ["от"] = true, ["до"] = true, ["за"] = true,
+    ["the"] = true, ["of"] = true, ["a"] = true, ["an"] = true,
+}
+
+-- Russian creature names differ by gender: "Вор"/"Воровка",
+-- "Преступник"/"Преступница". Strip frequent noun endings so both spellings
+-- collapse to one stem.
+local NAME_ENDINGS = {
+    "овка", "евка", "ица", "ница", "щица", "истка", "чка", "шка",
+    "ка", "ша", "ха", "а", "я", "ик", "ник", "щик", "чик",
+    "ец", "ок", "арь", "тель", "ант",
+}
+
+local function CleanWord(word)
+    word = string.gsub(word, "^[%p]+", "")
+    return string.gsub(word, "[%p]+$", "")
+end
+
+local function WordStem(word)
+    for _, ending in ipairs(NAME_ENDINGS) do
+        if #word > #ending + 2 and string.sub(word, -#ending) == ending then
+            return string.sub(word, 1, #word - #ending)
+        end
+    end
+    return word
+end
+
+---Number of characters (not bytes) shared by two UTF-8 strings.
+local function CommonPrefixChars(a, b)
+    local max = math.min(#a, #b)
+    local bytes = 0
+    while bytes < max and string.byte(a, bytes + 1) == string.byte(b, bytes + 1) do
+        bytes = bytes + 1
+    end
+    local chars = 0
+    for index = 1, bytes do
+        local byte = string.byte(a, index)
+        if byte < 0x80 or byte >= 0xC0 then chars = chars + 1 end
+    end
+    return chars
+end
+
+---True when two words likely name the same thing: equal stems after a
+---gender/case ending ("вор"/"воровка", "преступник"/"преступница"), or a
+---long common prefix for words the stemmer does not know.
+local function WordsMatch(a, b)
+    if a == b then return true end
+    local stemA, stemB = WordStem(a), WordStem(b)
+    if stemA == stemB and #stemA >= 3 then return true end
+    return CommonPrefixChars(a, b) >= 5
+end
+
+-- Imperative verbs that start quest-objective sentences ("Раскройте тайну…").
+-- A creature name never starts with one, so such text is not a unit name.
+local SENTENCE_START_WORDS = {
+    ["раскройте"] = true, ["найдите"] = true, ["убейте"] = true,
+    ["принесите"] = true, ["поговорите"] = true, ["используйте"] = true,
+    ["отправляйтесь"] = true, ["доставьте"] = true, ["соберите"] = true,
+    ["узнайте"] = true, ["спасите"] = true, ["защитите"] = true,
+    ["помогите"] = true, ["разгадайте"] = true, ["исследуйте"] = true,
+    ["разведайте"] = true, ["посетите"] = true, ["вернитесь"] = true,
+    ["расскажите"] = true, ["победите"] = true, ["уничтожьте"] = true,
+    ["загляните"] = true, ["проверьте"] = true, ["доберитесь"] = true,
+    ["поймайте"] = true, ["освободите"] = true, ["встретьтесь"] = true,
+    ["explore"] = true, ["find"] = true, ["kill"] = true, ["bring"] = true,
+    ["speak"] = true, ["talk"] = true, ["use"] = true, ["collect"] = true,
+    ["slay"] = true, ["destroy"] = true, ["defeat"] = true, ["rescue"] = true,
+    ["escort"] = true, ["travel"] = true, ["return"] = true, ["deliver"] = true,
+    ["investigate"] = true, ["search"] = true, ["go"] = true,
+}
+
+---True when the text reads like a quest objective sentence rather than a
+---unit name. Word count alone is not enough: "Пират Южных морей" is a name,
+---while "Раскройте огненную тайну Странбрада" is an instruction.
+local function LooksLikeSentence(text)
+    if type(text) ~= "string" or text == "" then return false end
+    local first = CleanWord(Utf8Lower(text):match("%S+") or "")
+    if SENTENCE_START_WORDS[first] then return true end
+    return WordCount(text) > 4
+end
+
+---True when every significant word of `name` occurs in `text`, so Russian
+---case and gender endings still match ("Ардином" ~ "Ардин",
+---"Воровка" ~ "Вор").
 local function TextMentionsName(text, name)
     if type(text) ~= "string" or type(name) ~= "string" then return false end
     local lowerText, lowerName = Utf8Lower(text), Utf8Lower(name)
     for word in lowerName:gmatch("%S+") do
-        local found = false
-        for candidate in lowerText:gmatch("%S+") do
-            candidate = string.gsub(candidate, "^[%p]+", "")
-            if #candidate >= #word and string.sub(candidate, 1, #word) == word then
-                found = true
-                break
+        word = CleanWord(word)
+        if word ~= "" and not NAME_STOP_WORDS[word] then
+            local found = false
+            for candidate in lowerText:gmatch("%S+") do
+                if WordsMatch(word, CleanWord(candidate)) then
+                    found = true
+                    break
+                end
             end
+            if not found then return false end
         end
-        if not found then return false end
     end
     return true
 end
@@ -480,12 +637,17 @@ end
 ---the mob name in Description, but for "find/talk" objectives it holds the
 ---whole sentence ("Узнайте, что случилось с Ардином Грассманом"). /target
 ---needs the real NPC name, so a sentence-like description is replaced by it.
+---Returns nil when the text is an instruction that does not mention the NPC:
+---there is nothing the client could target.
 local function CreatureTargetName(description, npcName)
     local name = GetLocalizedTargetName(description, npcName)
-    if not name or not npcName or name == npcName then return name end
-    if WordCount(name) > 4 or TextMentionsName(name, npcName) then
-        return npcName
-    end
+    if not name then return nil end
+    if not npcName or name == npcName then return name end
+    if TextMentionsName(name, npcName) then return npcName end
+    if LooksLikeSentence(name) then return nil end
+    -- A localized tracker wording must never be replaced by an English-only
+    -- database name: /target on a Russian client only knows Russian names.
+    if HasNonAscii(name) and not HasNonAscii(npcName) then return name end
     return name
 end
 
@@ -790,14 +952,6 @@ local function ArmDirectional(row, bodies, names, position)
             row.label:SetText(current)
         end
     end
-end
-
-local function HasNonAscii(value)
-    if type(value) ~= "string" then return false end
-    for index = 1, #value do
-        if string.byte(value, index) > 127 then return true end
-    end
-    return false
 end
 
 ---True when the objective text describes a MAP EXPLORATION / SCOUTING zone,
@@ -1258,8 +1412,14 @@ local function GatherTargets(quiet, validate)
                                 localized = localizedByDbName[string.lower(npcName)]
                             end
                             -- No DB name for this creature: fall back to the objective
-                            -- text instead of dropping the mob silently.
-                            local targetName = localized or npcName or GetLocalizedTargetName(objective.Description, nil)
+                            -- text only when it is a name, not a sentence ("Найдите…").
+                            local targetName = localized or npcName
+                            if not targetName then
+                                local fallbackName = GetLocalizedTargetName(objective.Description, nil)
+                                if fallbackName and not LooksLikeSentence(fallbackName) then
+                                    targetName = fallbackName
+                                end
+                            end
                             AddTarget(result, seen, targetName, questName, questId, "monster", npcId, localized ~= nil, "killcredit")
                         end
                     end
@@ -1343,6 +1503,44 @@ local function GatherTargets(quiet, validate)
             bucket[#bucket + 1] = { identity = identity, target = target }
             finalResult[#finalResult + 1] = target
         end
+    end
+
+    -- Nameplates and the client's creature DB carry the exact creature names
+    -- the client displays, and the npc id tells us which creature it is. The
+    -- tracker often shows a generic male wording ("Вор Синдиката") while the
+    -- spawned mob is female ("Воровка из Синдиката") — /target only knows
+    -- the real name.
+    local plateNames = NearbyCreatureNames()
+    local plateCount, renamedCount = 0, 0
+    local firstOld, firstNew
+    for npcId in pairs(plateNames) do plateCount = plateCount + 1 end
+    for _, target in ipairs(finalResult) do
+        if target.entityType == "monster" and target.entityId then
+            local oldName = target.name
+            local exact = plateNames[target.entityId]
+            if exact and not TextMentionsName(exact, oldName) then
+                exact = nil -- a misparsed GUID must never rename the row
+            end
+            if not exact then
+                local clientName = GetClientCreatureName(target.entityId)
+                if clientName and (HasNonAscii(clientName) or not HasNonAscii(oldName)) then
+                    exact = clientName
+                end
+            end
+            if exact and exact ~= oldName then
+                target.name = exact
+                target.localizedName = true
+                if not firstOld then firstOld, firstNew = oldName, exact end
+                renamedCount = renamedCount + 1
+            end
+        end
+    end
+    if renamedCount > 0 then
+        -- Persistent (SavedVariables) sample: the debug log is wiped on open.
+        QTM_Diag("nameFix", string.format("%d: %s -> %s", renamedCount, firstOld, firstNew))
+    end
+    if not quiet and (plateCount > 0 or renamedCount > 0) then
+        QTM_Debug(string.format("GatherTargets: неймлейтов=%d, имён уточнено=%d", plateCount, renamedCount))
     end
 
     -- On a Russian client /target searches by the names THE CLIENT displays,
@@ -1561,6 +1759,12 @@ local function CreateRow(index)
         -- only these two buttons affect the cycle (middle/side ignored).
         -- Runs on RELEASE, so it never races the DOWN-time secure execution.
         if mouseButton ~= "LeftButton" and mouseButton ~= "RightButton" then return end
+        -- A corpse must never stay selected: clear it here as well, since the
+        -- secure body's [dead] check can miss (e.g. a ghost or a stale unit).
+        if not InCombatLockdown() and UnitExists("target") then
+            local okDead, isDead = pcall(UnitIsDeadOrGhost, "target")
+            if okDead and isDead then pcall(ClearTarget) end
+        end
         local bodies = self.cycleBodies
         if not bodies or #bodies == 0 then return end
         if InCombatLockdown() then return end -- insecure writes are blocked in combat
