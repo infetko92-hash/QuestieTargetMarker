@@ -4,6 +4,7 @@
 -- client on hardware click. ЛКМ = следующая цель (вперёд по списку),
 -- ПКМ = предыдущая (назад), с закольцовкой в обе стороны.
 local ADDON_NAME = ...
+local ADDON_VERSION = "1.1.3"
 local frame
 local rows = {}
 local scrollFrame
@@ -165,14 +166,14 @@ local function QTM_DebugSection(title)
 end
 
 ---Addon version for chat/debug output. GetAddOnMetadata no longer exists on
----newer clients, so it is called only when present (an unguarded call aborts
----the whole PLAYER_LOGIN handler on those clients).
+---newer clients (Forever), so it is called only when present; falls back to
+---the compile-time constant ADDON_VERSION.
 local function AddonVersion()
     if GetAddOnMetadata then
         local ok, version = pcall(GetAddOnMetadata, ADDON_NAME, "Version")
         if ok and type(version) == "string" and version ~= "" then return version end
     end
-    return "?"
+    return ADDON_VERSION
 end
 
 ---Persistent diagnostics. The in-game debug log is wiped when its window is
@@ -2931,6 +2932,8 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
         -- SavedVariables only exist after ADDON_LOADED: drop the theme key
         -- left over from builds that had a theme switcher.
         QuestieTargetMarkerDB.theme = nil
+        -- Drop dead setting from v1.1.2 (aggregate "All targets" button removed in 1.1.3).
+        QuestieTargetMarkerDB.singleTargetButton = nil
         -- Questie is a TOC dependency and loads before this addon, so its
         -- ADDON_LOADED fires before this file exists; build on our own event.
         QTM_Debug("ADDON_LOADED: строю панель")
