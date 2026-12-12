@@ -1,4 +1,4 @@
-# Questie Target Marker (QTM) 1.1.4
+# Questie Target Marker (QTM) 1.1.5
 
 Простой помощник для аддона [Questie](https://github.com/Questie/Questie) в World of Warcraft (Forever / Interface 16001).
 

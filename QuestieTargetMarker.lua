@@ -4,7 +4,7 @@
 -- client on hardware click. ЛКМ = следующая цель (вперёд по списку),
 -- ПКМ = предыдущая (назад), с закольцовкой в обе стороны.
 local ADDON_NAME = ...
-local ADDON_VERSION = "1.1.4"
+local ADDON_VERSION = "1.1.5"
 local frame
 local rows = {}
 local scrollFrame
@@ -1691,7 +1691,12 @@ local function ShowPanelAnimated()
     alpha:SetToAlpha(1)
     alpha:SetDuration(0.15)
     alpha:SetSmoothing("OUT")
-    group:SetScript("OnFinished", function() frame:SetAlpha(1) end)
+    group:SetScript("OnFinished", function()
+        frame:SetAlpha(1)
+        -- The fade leaves the backdrop ignoring the saved opacity on this
+        -- client: repaint it so the panel keeps the configured transparency.
+        ApplyOpacity()
+    end)
     group:Play()
 end
 

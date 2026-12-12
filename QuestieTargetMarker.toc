@@ -4,7 +4,7 @@
 ## Notes: Target and mark Questie monster objectives (macrotext-only: LMB next, RMB prev)
 ## Notes-ruRU: Отметка целей заданий Questie (без макросов: ЛКМ следующая, ПКМ предыдущая)
 ## Author: Local
-## Version: 1.1.4
+## Version: 1.1.5
 ## Dependencies: Questie
 ## SavedVariables: QuestieTargetMarkerDB
 

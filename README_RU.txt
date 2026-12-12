@@ -1,4 +1,4 @@
-Questie Target Marker 1.1.4 — companion-addon для Questie Forever
+Questie Target Marker 1.1.5 — companion-addon для Questie Forever
 
 Установка: скопируйте папку QuestieTargetMarker целиком в Interface/AddOns, затем /reload.
 
