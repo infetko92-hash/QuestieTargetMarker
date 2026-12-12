@@ -4,7 +4,7 @@
 -- client on hardware click. ЛКМ = следующая цель (вперёд по списку),
 -- ПКМ = предыдущая (назад), с закольцовкой в обе стороны.
 local ADDON_NAME = ...
-local ADDON_VERSION = "1.1.3"
+local ADDON_VERSION = "1.1.4"
 local frame
 local rows = {}
 local scrollFrame
@@ -751,21 +751,28 @@ local function CreateZoneHeader()
     header:SetHeight(ZONE_HEADER_HEIGHT)
     header:EnableMouse(true)
     header.text = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    header.text:SetPoint("TOPLEFT", header, "TOPLEFT", 13, 0)
+    header.text:SetPoint("TOPLEFT", header, "TOPLEFT", 16, 0)
     header.text:SetPoint("TOPRIGHT", header, "TOPRIGHT", -10, 0)
     header.text:SetJustifyH("LEFT")
     header.text:SetTextColor(0.95, 0.60, 0.25)
     CaptureBaseSize(header.text)
+    -- Collapse arrow (▸ collapsed / ▾ expanded), left of the zone name.
+    header.arrow = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    header.arrow:SetPoint("TOPLEFT", header, "TOPLEFT", 2, 0)
+    header.arrow:SetTextColor(0.95, 0.60, 0.25)
+    CaptureBaseSize(header.arrow)
     header.line = header:CreateTexture(nil, "ARTWORK")
-    header.line:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 13, 0)
+    header.line:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 16, 0)
     header.line:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", -10, 0)
     header.line:SetHeight(1)
     header.line:SetColorTexture(0.25, 0.32, 0.40, 1)
     header:SetScript("OnEnter", function(self)
         self.text:SetTextColor(1, 0.75, 0.4)
+        self.arrow:SetTextColor(1, 0.75, 0.4)
     end)
     header:SetScript("OnLeave", function(self)
         self.text:SetTextColor(0.95, 0.60, 0.25)
+        self.arrow:SetTextColor(0.95, 0.60, 0.25)
     end)
     header:SetScript("OnClick", function(self)
         local zone = self.zoneName
@@ -837,7 +844,7 @@ local function LayoutRows()
 
     local contentWidth = content:GetWidth()
     if contentWidth <= 1 then
-        contentWidth = math.max(160, frame:GetWidth() - 64)
+        contentWidth = math.max(160, frame:GetWidth() - 46)
         content:SetWidth(contentWidth)
     end
 
@@ -854,7 +861,12 @@ local function LayoutRows()
             end
             header.zoneName = row.zoneHeaderText
             ApplyFontScale(header.text, ZoneTextScale())
-            header.text:SetText((IsZoneCollapsed(row.zoneHeaderText) and "+ " or "- ") .. row.zoneHeaderText)
+            local collapsed = IsZoneCollapsed(row.zoneHeaderText)
+            header.text:SetText(row.zoneHeaderText)
+            if header.arrow then
+                ApplyFontScale(header.arrow, ZoneTextScale())
+                header.arrow:SetText(collapsed and "\194\187" or "\194\171")
+            end
             header:SetWidth(rowWidth)
             header:ClearAllPoints()
             header:SetPoint("TOP", content, "TOP", 0, -rowTop)
@@ -1667,6 +1679,22 @@ local function ApplyWindowScale()
     return true
 end
 
+---Smooth fade-in when the panel is shown (0.15 s). Falls back to an instant
+---show on clients without animation support.
+local function ShowPanelAnimated()
+    if not frame then return end
+    frame:Show()
+    if not frame.CreateAnimationGroup then return end
+    local group = frame:CreateAnimationGroup("QTMFadeIn")
+    local alpha = group:CreateAnimation("Alpha")
+    alpha:SetFromAlpha(0)
+    alpha:SetToAlpha(1)
+    alpha:SetDuration(0.15)
+    alpha:SetSmoothing("OUT")
+    group:SetScript("OnFinished", function() frame:SetAlpha(1) end)
+    group:Play()
+end
+
 ---The settings menu lives under UIParent (so panel scaling never distorts
 ---it); hide it explicitly whenever the main panel is hidden.
 local function HideSettingsMenu()
@@ -1707,6 +1735,9 @@ local function CreateRow(index)
     row:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8", edgeFile="Interface/Buttons/WHITE8X8", tile=false, edgeSize=1, insets={left=1,right=1,top=1,bottom=1}})
     row:SetBackdropColor(0.055, 0.07, 0.09, 1)
     row:SetBackdropBorderColor(0.17, 0.22, 0.27, 1)
+    -- Zebra striping: even rows get a slightly lighter background (set in
+    -- Refresh); OnLeave restores it after hover.
+    row.zebra = false
     row.glow = row:CreateTexture(nil, "BACKGROUND")
     row.glow:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
     row.glow:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -1, 1)
@@ -1800,10 +1831,12 @@ local function CreateRow(index)
     end)
     row:SetScript("OnEnter", function(self)
         -- Hover only highlights the row; no tooltip popup is shown.
+        self:SetBackdropColor(0.10, 0.13, 0.17, 1)
         self:SetBackdropBorderColor(1, 0.68, 0.22, 1)
     end)
     row:SetScript("OnLeave", function(self)
         local r, g, b = self.borderR or 0.38, self.borderG or 0.4, self.borderB or 0.46
+        self:SetBackdropColor(0.055, 0.07, 0.09, 1)
         self:SetBackdropBorderColor(r, g, b, 1)
     end)
     rows[index] = row
@@ -1943,12 +1976,17 @@ Refresh = function(quiet)
         local color = questColors[questKey]
         local theme = THEME
         row.accent:SetColorTexture(color[1], color[2], color[3], 1)
+        -- Zebra striping: every second visible row is slightly lighter.
+        row.zebra = (displayIndex % 2 == 0)
         row:SetBackdropColor(theme.rowBg[1], theme.rowBg[2], theme.rowBg[3], 1)
         row.questLabel:SetTextColor(theme.quest[1], theme.quest[2], theme.quest[3])
         row.label:SetTextColor(theme.label[1], theme.label[2], theme.label[3])
         row.borderR, row.borderG, row.borderB = color[1] * 0.68 + 0.18, color[2] * 0.68 + 0.18, color[3] * 0.68 + 0.18
         row:SetBackdropBorderColor(row.borderR, row.borderG, row.borderB, 1)
         row.glow:SetColorTexture(color[1] * 0.14, color[2] * 0.14, color[3] * 0.14, 0.45)
+        if row.zebra then
+            row.glow:SetColorTexture(color[1] * 0.14 + 0.03, color[2] * 0.14 + 0.03, color[3] * 0.14 + 0.035, 0.45)
+        end
         -- Pure macrotext (v2): no saved macros at all. The ROW cycles its
         -- targets directionally: ЛКМ = следующая цель (вперёд), ПКМ =
         -- предыдущая (назад); обе стороны закольцованы. Position survives
@@ -2438,14 +2476,10 @@ local function BuildPanel()
     LockColors()
 
     lockButton:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(locked and QuestieTargetMarkerLocale.LOCK_TOOLTIP or QuestieTargetMarkerLocale.UNLOCK_TOOLTIP)
-        GameTooltip:Show()
         self.iconLocked:SetVertexColor(1.4, 1.4, 1.4)
         self.iconUnlocked:SetVertexColor(1.4, 1.4, 1.4)
     end)
     lockButton:SetScript("OnLeave", function(self)
-        GameTooltip:Hide()
         self.iconLocked:SetVertexColor(1, 1, 1)
         self.iconUnlocked:SetVertexColor(1, 1, 1)
         LockColors()
@@ -2473,7 +2507,7 @@ local function BuildPanel()
     scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -34, 12)
     scrollFrame:SetClipsChildren(true)
     content = CreateFrame("Frame", nil, scrollFrame)
-    content:SetSize(panelWidth - 64, 1)
+    content:SetSize(panelWidth - 46, 1)
     scrollFrame:SetScrollChild(content)
     scrollFrame:EnableMouseWheel(true)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
@@ -2546,7 +2580,7 @@ local function BuildPanel()
         local width = math.max(300, math.min(700, self.startWidth + (cursorX - self.startCursorX) / scale))
         local height = math.max(250, math.min(800, self.startHeight + (self.startCursorY - cursorY) / scale))
         frame:SetSize(width, height)
-        content:SetWidth(width - 64)
+        content:SetWidth(width - 46)
         -- Same reflow path used at login and after Refresh.
         LayoutRows()
         resizeGrip:ClearAllPoints()
@@ -2583,13 +2617,9 @@ local function BuildPanel()
     close.icon:SetAllPoints()
     close.icon:SetTexture(TEXTURES .. "close")
     close:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(QuestieTargetMarkerLocale.CLOSE_TOOLTIP)
-        GameTooltip:Show()
         self.icon:SetVertexColor(1, 0.55, 0.45)
     end)
     close:SetScript("OnLeave", function(self)
-        GameTooltip:Hide()
         self.icon:SetVertexColor(1, 1, 1)
     end)
     close:SetScript("OnClick", function()
@@ -2668,7 +2698,7 @@ local function BuildPanel()
             return
         end
         self:Hide()
-        frame:Show()
+        ShowPanelAnimated()
         QuestieTargetMarkerDB.windowState = "normal"
         SyncCombatAutoHide()
         QTM_Debug("Окно развернуто из мини-панели (состояние сохранено)")
@@ -2678,11 +2708,8 @@ local function BuildPanel()
         end
     end)
     mini:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(QuestieTargetMarkerLocale.MINI_TOOLTIP)
-        GameTooltip:Show()
     end)
-    mini:SetScript("OnLeave", function(self) GameTooltip:Hide() end)
+    mini:SetScript("OnLeave", function(self) end)
     mini:Hide()
     frame.miniPanel = mini
 
@@ -2697,13 +2724,9 @@ local function BuildPanel()
     minimizeBtn.icon:SetAllPoints()
     minimizeBtn.icon:SetTexture(TEXTURES .. "minus")
     minimizeBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(QuestieTargetMarkerLocale.MINIMIZE_TOOLTIP)
-        GameTooltip:Show()
         self.icon:SetVertexColor(1, 1, 1)
     end)
     minimizeBtn:SetScript("OnLeave", function(self)
-        GameTooltip:Hide()
         self.icon:SetVertexColor(0.85, 0.85, 0.85)
     end)
     minimizeBtn:SetScript("OnClick", function()
@@ -2732,13 +2755,9 @@ local function BuildPanel()
     settingsBtn.icon:SetTexture(TEXTURES .. "settings")
     settingsBtn.icon:SetVertexColor(0.85, 0.85, 0.85)
     settingsBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(QuestieTargetMarkerLocale.SETTINGS_TOOLTIP)
-        GameTooltip:Show()
         self.icon:SetVertexColor(1, 1, 1)
     end)
     settingsBtn:SetScript("OnLeave", function(self)
-        GameTooltip:Hide()
         self.icon:SetVertexColor(0.85, 0.85, 0.85)
     end)
     settingsBtn:SetScript("OnClick", function()
@@ -2772,13 +2791,9 @@ local function BuildPanel()
     frame.listToggle = listToggle
     listToggle:SetScript("OnEnter", function(self)
         self:SetBackdropBorderColor(1, 0.68, 0.22, 1)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(QuestieTargetMarkerLocale.LIST_TOGGLE_TOOLTIP)
-        GameTooltip:Show()
     end)
     listToggle:SetScript("OnLeave", function(self)
         self:SetBackdropBorderColor(THEME.menuBorder[1], THEME.menuBorder[2], THEME.menuBorder[3], 1)
-        GameTooltip:Hide()
     end)
     listToggle:SetScript("OnClick", function(self)
         if InCombatLockdown() then return end
@@ -2800,7 +2815,7 @@ local function BuildPanel()
         frame:Hide()
         mini:Hide()
     else
-        frame:Show()
+        ShowPanelAnimated()
     end
     QTM_Debug("BuildPanel: панель построена, состояние=" .. windowState
         .. ", width=" .. tostring(frame:GetWidth())
@@ -2843,7 +2858,8 @@ local function TogglePanel()
             if not ok then QTM_Debug("ОШИБКА Refresh (TogglePanel): " .. tostring(err)) end
         end
     else
-        frame:Show()
+        frame.miniPanel:Hide()
+        ShowPanelAnimated()
         QuestieTargetMarkerDB.windowState = "normal"
         SyncCombatAutoHide()
         QTM_Debug("/qtm: панель показана (состояние сохранено)")
@@ -3026,7 +3042,7 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
             frame:Hide()
             frame.miniPanel:Hide()
         else
-            frame:Show()
+            ShowPanelAnimated()
         end
         QTM_Debug("Панель: состояние=" .. windowState .. ", жду трекер Questie...")
         -- Delay the first refresh so Questie's tracker lines are populated.

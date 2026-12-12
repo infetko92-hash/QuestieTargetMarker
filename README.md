@@ -1,4 +1,4 @@
-# Questie Target Marker (QTM) 1.1.3
+# Questie Target Marker (QTM) 1.1.4
 
 Простой помощник для аддона [Questie](https://github.com/Questie/Questie) в World of Warcraft (Forever / Interface 16001).
 
@@ -56,5 +56,5 @@
 ## Что нужно
 
 - Клиент WoW с русским языком (ruRU)
-- Установленный аддон [Questie](https://github.com/Questie/Questie) (Forever 12.11.1+)
+- Установленный аддон [Questie](https://github.com/Questie/Questie) (проверено на Forever 12.19.1)
 - Interface 16001 (WoW 11.x)
